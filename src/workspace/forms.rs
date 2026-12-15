@@ -3574,6 +3574,7 @@ impl Workspace {
                 )
                 .into_iter()
                 .filter(|fact| *fact != size)
+                .chain(approval.matched.map(agent::Matched::fact))
                 .map(|fact| div().child(fact));
                 let header = fixed()
                     .flex()
