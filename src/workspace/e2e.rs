@@ -37332,3 +37332,23 @@ fn each_key_tree_tab_keeps_its_own_scroll(cx: &mut TestAppContext) {
         quit(workspace, cx);
     });
 }
+
+#[gpui::test]
+fn an_open_transaction_is_on_the_run_bar_until_it_ends(cx: &mut TestAppContext) {
+    store::tests::with_home(|| {
+        let (workspace, cx) = launch_on_sqlite_holding(cx, BIRDS);
+        cx.executor().allow_parking();
+        let pill = |cx: &mut VisualTestContext| {
+            settle(cx);
+            cx.debug_bounds("transaction-pill")
+        };
+        assert!(pill(cx).is_none());
+        run_in_front(&workspace, cx, "begin");
+        let open = pill(cx).expect("an open transaction is on the run bar");
+        let bar = cx.debug_bounds("run-bar").expect("the run bar is drawn");
+        assert!(bar.intersects(&open), "on the run bar, over the buffer");
+        run_in_front(&workspace, cx, "rollback");
+        assert!(pill(cx).is_none(), "and gone once it ends");
+        quit(workspace, cx);
+    });
+}

@@ -907,6 +907,17 @@ The shape a change to the main pane has to fit (`session.rs`, with the
   then name a tab that is gone, which every lookup by id already answers with
   `None`, and focus falls back to the window so the bindings that open a tab
   still work.
+- **A query tab's run bar sits over its buffer** (`views::render_run_bar`):
+  Run, the Cancel beside it (drawn inert while idle, so it is where the eye
+  left it), the run's clock while one is in flight, Explain, Save and the row
+  limit, and on the right the connection's Tx control, which the status bar
+  holds only on other tabs. The bar under the buffer keeps what is about the
+  results: their toggle, Data and Plan, Insert. An open transaction on the
+  connection's own session (`views::transaction_state`; a bound tab's session
+  is another) is a pill on that bar, a dot on each of its tabs' chips and a
+  band down the buffer's edge, red once only Roll back can end it. No clock
+  of how long it has been open: that would redraw every second for as long as
+  it stays open, the repeating-animation hazard in `AGENTS.md`.
 - **A query tab is untitled or bound to a `.sql` file** (`QueryTab::file`,
   a `FileBinding`: the path, the text as last read or written, whether
   the file began with a byte order mark, and its `sql_file::Stamp`, the
