@@ -1,0 +1,91 @@
+name: fork-build
+
+# This fork's own build, run from the Actions tab or with
+#   gh workflow run fork-build.yml -f ref=<branch>
+# It lives on the fork's main only, so no feature branch carries it into a PR
+# upstream: a dispatched run reads this file from main and checks out `ref`.
+#
+# Two jobs side by side. `check` is what a change should pass locally (fmt,
+# clippy, the unit tests), without the live database tests ci.yml runs.
+# `package` builds the Linux tarball, the same dev/package-linux.sh the
+# release runs, on 22.04 so the binary starts on older glibc too, and uploads
+# it as an artifact. Nothing is signed or published.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag or commit to build
+        required: true
+        default: main
+
+permissions:
+  contents: read
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  INSTA_UPDATE: "no"
+  INSTA_FORCE_PASS: "0"
+
+concurrency:
+  group: fork-build-${{ inputs.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - name: fmt
+        run: cargo fmt --check
+      - name: system packages
+        run: |
+          { grep -rl packages.microsoft.com /etc/apt/sources.list.d || true; } | xargs -r sudo rm -f
+          sudo apt-get update -o Acquire::Retries=3
+          sudo apt-get install -y build-essential pkg-config cmake \
+            libfontconfig-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libdbus-1-dev unixodbc-dev
+      - name: rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: check
+      # See ci.yml: the cache brings these back without their completion marker.
+      - name: drop cached duckdb sources
+        run: rm -rf target/duckdb-sources
+      # See ci.yml: CI draws no frames, so dependencies need no optimizing.
+      - name: dependencies unoptimized
+        run: mkdir -p ../.cargo && printf '[profile.dev.package."*"]\nopt-level = 0\n' >> ../.cargo/config.toml
+      - name: clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: test
+        run: cargo test
+
+  package:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - name: system packages
+        run: |
+          sudo apt-get update -o Acquire::Retries=3
+          sudo apt-get install -y build-essential pkg-config cmake \
+            libfontconfig-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libdbus-1-dev unixodbc-dev
+      - name: rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: package
+      - name: drop cached duckdb sources
+        run: rm -rf target/duckdb-sources
+      - name: package
+        run: dev/package-linux.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dbdelve-linux-x86_64
+          path: target/linux/dbdelve-*.tar.gz
+          if-no-files-found: error
+          retention-days: 14
