@@ -918,6 +918,15 @@ The shape a change to the main pane has to fit (`session.rs`, with the
   band down the buffer's edge, red once only Roll back can end it. No clock
   of how long it has been open: that would redraw every second for as long as
   it stays open, the repeating-animation hazard in `AGENTS.md`.
+- **A statement that ran leaves its time after it** (`views::run_marks`): a
+  ✓ with the time and the rows, or a ✗, past the end of the line it ends on,
+  one per statement of a queue. Painted over the editor by a canvas that
+  reads `range_to_bounds` as it paints, after the editor laid out the frame,
+  and never typed into the buffer (an inline completion would be, Tab taking
+  it into the user's SQL). A mark goes once the buffer no longer holds its
+  statement where it ran, and is never drawn over a snapshot, which knows
+  neither the time nor that it ran now. The gutter would be the place for
+  it, but the editor (gpui-base) has no way to draw there.
 - **A query tab is untitled or bound to a `.sql` file** (`QueryTab::file`,
   a `FileBinding`: the path, the text as last read or written, whether
   the file began with a byte order mark, and its `sql_file::Stamp`, the

@@ -275,11 +275,14 @@ fn render_editor_surface(
     banner: Option<AnyElement>,
     (run_bar, toolbar): (AnyElement, AnyElement),
     band: Option<crate::theme::color::Srgb>,
+    marks: Vec<RunMark>,
     bottom: Option<AnyElement>,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let t = *theme(cx);
     let code = fonts(cx).editor.clone();
+    let overlay =
+        (!marks.is_empty()).then(|| run_marks_overlay(editor, marks, code.clone(), font_size, t));
 
     // The editor is the prompt, one tone behind its results -- and one step
     // more transparent, since it is also one step further from the data.
@@ -321,7 +324,9 @@ fn render_editor_surface(
                         .menu("Format Query", Box::new(FormatQuery))
                         .menu("Toggle Line Comment", Box::new(ToggleComment))
                 }),
-        );
+        )
+        .relative()
+        .children(overlay);
     let top = div()
         .size_full()
         .flex()
@@ -458,9 +463,139 @@ fn render_query_surface(
             render_query_toolbar(&profile.session, profile.config.target(), cx),
         ),
         transaction_state(profile, tab).map(|state| state.color().swatch()),
+        run_marks(tab, cx),
         bottom,
         cx,
     )
+}
+
+/// How a statement that ran from the buffer went, drawn after the end of the
+/// line it ends on.
+#[derive(Debug, PartialEq)]
+pub(crate) struct RunMark {
+    /// The end of that line, as a byte offset into the buffer.
+    pub(crate) at: usize,
+    pub(crate) label: SharedString,
+    pub(crate) ok: bool,
+}
+
+/// The marks for a tab's last run: each of a queue's statements, or the one
+/// statement it ran. Only where the buffer still holds the statement where it
+/// ran, so an edited statement loses its mark, and never over a snapshot,
+/// which knows neither how long its statement took nor that it ran now.
+pub(crate) fn run_marks(tab: &QueryTab, cx: &App) -> Vec<RunMark> {
+    let captured =
+        |grid: &Entity<TableState<ResultGrid>>| grid.read(cx).delegate().captured().is_some();
+    let ran: Vec<(usize, &str, &QueryState)> = match &tab.queue {
+        Some(queue) => queue
+            .done
+            .iter()
+            .filter(|finished| !captured(&finished.grid))
+            .map(|finished| (finished.start, finished.sql.as_str(), &finished.state))
+            .collect(),
+        None => tab
+            .ran_from
+            .iter()
+            .filter(|_| !captured(&tab.results))
+            .map(|(start, sql)| (*start, sql.as_str(), &tab.query))
+            .collect(),
+    };
+    if ran.is_empty() {
+        return Vec::new();
+    }
+    marks_in(&tab.editor.read(cx).value(), ran)
+}
+
+fn marks_in(buffer: &str, ran: Vec<(usize, &str, &QueryState)>) -> Vec<RunMark> {
+    ran.into_iter()
+        .filter_map(|(start, sql, state)| {
+            let label = match state {
+                QueryState::Complete {
+                    elapsed,
+                    rows,
+                    rows_affected,
+                    ..
+                } => match (rows, rows_affected) {
+                    (0, Some(affected)) => {
+                        format!("\u{2713} {elapsed:.1?} \u{b7} {affected} affected")
+                    }
+                    (rows, _) => format!(
+                        "\u{2713} {elapsed:.1?} \u{b7} {}",
+                        crate::ui::row_readout(*rows, *rows)
+                    ),
+                },
+                QueryState::Failed(_) => "\u{2717} failed".to_string(),
+                _ => return None,
+            };
+            if !buffer.get(start..)?.starts_with(sql) {
+                return None;
+            }
+            let end = start + sql.len();
+            let at = end + buffer[end..].find('\n').unwrap_or(buffer.len() - end);
+            Some(RunMark {
+                at,
+                label: label.into(),
+                ok: matches!(state, QueryState::Complete { .. }),
+            })
+        })
+        .collect()
+}
+
+/// Paints `marks` over the editor, past the end of their lines. Painted, not
+/// typed: nothing of it is in the buffer, so it cannot be selected, copied or
+/// run. Read off the editor's layout as it paints, after the editor laid out
+/// this frame, so it follows a scroll without lagging a frame behind.
+fn run_marks_overlay(
+    editor: &Entity<EditorState>,
+    marks: Vec<RunMark>,
+    family: SharedString,
+    font_size: f32,
+    t: Theme,
+) -> impl IntoElement {
+    let editor = editor.clone();
+    let size = px(font_size * 0.85);
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, _, window, cx| {
+            let state = editor.read(cx);
+            let clip = state.input_bounds().intersect(&bounds);
+            let ends: Vec<_> = marks
+                .iter()
+                .filter_map(|mark| Some((mark, state.range_to_bounds(&(mark.at..mark.at))?)))
+                .collect();
+            window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
+                for (mark, end) in ends {
+                    let color = match mark.ok {
+                        true => t.success,
+                        false => t.danger,
+                    };
+                    let run = gpui::TextRun {
+                        len: mark.label.len(),
+                        font: gpui::font(family.clone()),
+                        color: Hsla::from(color).opacity(0.8),
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    let line =
+                        window
+                            .text_system()
+                            .shape_line(mark.label.clone(), size, &[run], None);
+                    let origin = gpui::point(end.right() + px(font_size * 1.5), end.top());
+                    _ = line.paint(
+                        origin,
+                        end.size.height,
+                        gpui::TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    );
+                }
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
 }
 
 /// A file tab's file when the disk no longer has what the tab last read or
@@ -5106,6 +5241,41 @@ mod tests {
     use lsp_types::CompletionItem;
 
     use super::*;
+
+    #[test]
+    fn a_mark_follows_the_line_its_statement_ends_on_and_leaves_an_edited_one() {
+        let buffer = "SELECT a FROM t\nUNION\nSELECT a FROM u; -- both\nSELECT 2";
+        let done = QueryState::Complete {
+            rows: 3,
+            bytes: 0,
+            elapsed: std::time::Duration::from_millis(12),
+            rows_affected: None,
+            messages: Vec::new(),
+        };
+        let failed = QueryState::Failed(crate::db::DbError {
+            message: "no".into(),
+            position: None,
+        });
+        let union = "SELECT a FROM t\nUNION\nSELECT a FROM u";
+        let last = buffer.find("SELECT 2").unwrap();
+        let marks = marks_in(buffer, vec![(0, union, &done), (last, "SELECT 2", &failed)]);
+        assert_eq!(
+            marks,
+            [
+                RunMark {
+                    at: buffer.find(" -- both").unwrap() + " -- both".len(),
+                    label: "\u{2713} 12.0ms \u{b7} 3 rows".into(),
+                    ok: true,
+                },
+                RunMark {
+                    at: buffer.len(),
+                    label: "\u{2717} failed".into(),
+                    ok: false,
+                },
+            ]
+        );
+        assert!(marks_in("SELECT b FROM t", vec![(0, "SELECT a FROM t", &done)]).is_empty());
+    }
 
     #[test]
     fn copy_json_clicks_on_one_result_share_a_write_and_the_latest_click_lands() {
