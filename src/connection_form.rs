@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 
 use gpui::{App, AppContext, Context, Entity, SharedString, Subscription, Task, TextAlign, Window};
+use gpui_component::color_picker::{ColorPickerEvent, ColorPickerState};
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 
 use crate::{
@@ -28,6 +29,13 @@ use crate::{
     ui::Status,
 };
 
+/// A picked colour as `0xRRGGBB`, as [`ConnectionColor::Custom`] keeps it.
+fn rgb_of(picked: gpui::Hsla) -> u32 {
+    let rgba = picked.to_rgb();
+    let channel = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u32;
+    channel(rgba.r) << 16 | channel(rgba.g) << 8 | channel(rgba.b)
+}
+
 pub(crate) struct ConnectionForm {
     pub(crate) url: Entity<InputState>,
     /// Which set of fields below is the connection. Every input is built once
@@ -39,6 +47,9 @@ pub(crate) struct ConnectionForm {
     pub(crate) driver: Driver,
     pub(crate) name: Entity<InputState>,
     pub(crate) color: Option<ConnectionColor>,
+    /// The Custom color panel. What it picks lands in `color`, which stays
+    /// the one thing saved.
+    pub(crate) color_picker: Entity<ColorPickerState>,
     /// What the connection will be allowed to do once it exists. Read only on
     /// creation -- `Workspace::set_mode` is the one place it changes once a
     /// profile is connecting, and it pushes into that profile's live grids,
@@ -549,6 +560,7 @@ impl ConnectionForm {
         let idle_timeout = cx.new(|cx| InputState::new(window, cx).placeholder("30"));
         idle_timeout.update(cx, |input, cx| input.set_text_align(TextAlign::Right, cx));
 
+        let color_picker = cx.new(|cx| ColorPickerState::new(window, cx));
         let mut subscriptions = vec![cx.subscribe_in(
             &url,
             window,
@@ -558,6 +570,18 @@ impl ConnectionForm {
                 _ => {}
             },
         )];
+        subscriptions.push(cx.subscribe(
+            &color_picker,
+            |workspace, _, event: &ColorPickerEvent, cx| {
+                let ColorPickerEvent::Change(Some(picked)) = event else {
+                    return;
+                };
+                if let Some(form) = &mut workspace.form {
+                    form.color = Some(ConnectionColor::Custom(rgb_of(*picked)));
+                    cx.notify();
+                }
+            },
+        ));
         // The header reads the display name, which does not change how the
         // connection opens and must keep any Test result.
         subscriptions.push(cx.subscribe(&name, |_, _, event: &InputEvent, cx| {
@@ -641,6 +665,7 @@ impl ConnectionForm {
             driver: config.map_or(Driver::BuiltIn, |config| config.target().driver),
             name,
             color: None,
+            color_picker,
             mode: starting_mode(None),
             path,
             connection,
@@ -720,6 +745,21 @@ impl ConnectionForm {
     /// Its name is the profile's own rather than the database name a fresh form
     /// falls back to, and the password starts blank: what the Keychain holds is
     /// never read back onto the screen, so leaving it alone keeps it.
+    /// `color`, with the Custom color panel opening on it when it is one.
+    fn set_color(
+        &mut self,
+        color: Option<ConnectionColor>,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        self.color = color;
+        if let Some(ConnectionColor::Custom(rgb)) = color {
+            self.color_picker.update(cx, |picker, cx| {
+                picker.set_value(gpui::rgb(rgb), window, cx);
+            });
+        }
+    }
+
     pub(crate) fn editing(
         profile: &Profile,
         window: &mut Window,
@@ -727,7 +767,7 @@ impl ConnectionForm {
     ) -> Self {
         let mut form = Self::new(Some(&profile.config), window, cx);
         form.editing = Some(profile.id.clone());
-        form.color = profile.color;
+        form.set_color(profile.color, window, cx);
         form.depth = profile.behaviour.depth;
         form.startup_script.update(cx, |input, cx| {
             input.set_value(profile.behaviour.startup_script.clone(), window, cx);
@@ -798,7 +838,7 @@ impl ConnectionForm {
             proxy.password = Some(password);
         }
         let mut form = Self::new(Some(&config), window, cx);
-        form.color = profile.color;
+        form.set_color(profile.color, window, cx);
         form.depth = profile.behaviour.depth;
         form.startup_script.update(cx, |input, cx| {
             input.set_value(profile.behaviour.startup_script.clone(), window, cx);

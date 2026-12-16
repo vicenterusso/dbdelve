@@ -9,6 +9,7 @@ use std::time::Duration;
 use gpui::{Animation, AnimationExt, Div, PathPromptOptions, StyledText, ease_out_quint};
 use gpui_component::button::Button;
 use gpui_component::checkbox::Checkbox;
+use gpui_component::color_picker::ColorPicker;
 use gpui_component::input::Textarea;
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::spinner::Spinner;
@@ -955,6 +956,11 @@ impl Workspace {
                     },
                 ))
             });
+        // A picked colour gets its own dot, ringed, after the palette's.
+        let picked = form
+            .color
+            .filter(|color| matches!(color, ConnectionColor::Custom(_)))
+            .map(|color| ui::swatch("color-custom", Some(color), true, t));
         behaviour.push(
             ui::option_row(
                 "Color",
@@ -963,7 +969,14 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap(px(layout::SPACE_XS))
-                    .children(swatches),
+                    .children(swatches)
+                    .children(picked)
+                    .child(
+                        ColorPicker::new(&form.color_picker)
+                            .icon(icon(icon::THEME))
+                            .accessibility_label("Custom color")
+                            .small(),
+                    ),
                 t,
             )
             .into_any_element(),

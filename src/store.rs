@@ -5167,7 +5167,7 @@ folder = "Hot"
             password_command: None,
             password_expires: None,
             next_query_id: Some(0),
-            color: Some(ConnectionColor::Purple.slug().to_string()),
+            color: Some(ConnectionColor::Purple.slug()),
             mode: None,
             confirmed: Vec::new(),
             open_query: None,

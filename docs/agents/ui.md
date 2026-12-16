@@ -98,6 +98,13 @@ accept a library default appearance; map it to our theme tokens.
 
 ---
 
+A connection's colour is one of seven or one picked in the connection form's
+Custom color panel (gpui-component's `ColorPicker`), stored as the `#rrggbb`
+picked (`ConnectionColor::Custom`). Only its hue and chroma are kept, the
+chroma capped at the palette's (`CUSTOM_CHROMA`): every swatch, band, ink and
+fill takes its lightness from the palette's rules, which is what lets the
+legibility tests, run over the palette and a picked colour every 30 degrees
+(`every_color`), hold for whatever is picked.
 
 A connection row in the complex sidebar reads, left to right, logo (in the
 connection's colour; an uncoloured connection's logo wears its engine's
