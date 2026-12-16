@@ -37398,3 +37398,62 @@ fn a_double_click_names_an_untitled_tab_and_the_name_outlives_the_tabs_before_it
         assert!(written.contains("title = \"Monthly close\""), "{written}");
     });
 }
+
+#[gpui::test]
+fn an_open_transaction_is_on_the_run_bar_until_it_ends(cx: &mut TestAppContext) {
+    store::tests::with_home(|| {
+        let (workspace, cx) = launch_on_sqlite_holding(cx, BIRDS);
+        cx.executor().allow_parking();
+        let pill = |cx: &mut VisualTestContext| {
+            settle(cx);
+            cx.debug_bounds("transaction-pill")
+        };
+        assert!(pill(cx).is_none());
+        run_in_front(&workspace, cx, "begin");
+        let open = pill(cx).expect("an open transaction is on the run bar");
+        let bar = cx.debug_bounds("run-bar").expect("the run bar is drawn");
+        assert!(bar.intersects(&open), "on the run bar, over the buffer");
+        run_in_front(&workspace, cx, "rollback");
+        assert!(pill(cx).is_none(), "and gone once it ends");
+        quit(workspace, cx);
+    });
+}
+
+#[gpui::test]
+fn a_run_leaves_its_time_after_the_statement_until_the_statement_is_edited(
+    cx: &mut TestAppContext,
+) {
+    store::tests::with_home(|| {
+        let (workspace, cx) = launch_on_sqlite_holding(cx, BIRDS);
+        cx.executor().allow_parking();
+        run_in_front(&workspace, cx, "select name from birds");
+        let marks = |cx: &mut VisualTestContext| {
+            query_tab(&workspace, cx, |tab, _, cx| {
+                crate::views::run_marks(tab, cx)
+            })
+        };
+        let ran = marks(cx);
+        assert_eq!(ran.len(), 1, "{ran:?}");
+        assert!(ran[0].ok && ran[0].label.starts_with('\u{2713}'), "{ran:?}");
+        assert_eq!(ran[0].at, "select name from birds".len());
+
+        cx.update(|window, cx| {
+            let editor = workspace
+                .read(cx)
+                .profile()
+                .and_then(|profile| profile.session.active_query_tab())
+                .unwrap()
+                .editor
+                .clone();
+            editor.update(cx, |input, cx| {
+                input.set_value("select id from birds", window, cx)
+            });
+        });
+        settle(cx);
+        assert!(
+            marks(cx).is_empty(),
+            "an edited statement is not the one that ran"
+        );
+        quit(workspace, cx);
+    });
+}

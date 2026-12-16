@@ -273,12 +273,16 @@ fn render_editor_surface(
     font_size: f32,
     query: &QueryState,
     banner: Option<AnyElement>,
-    toolbar: AnyElement,
+    (run_bar, toolbar): (AnyElement, AnyElement),
+    band: Option<crate::theme::color::Srgb>,
+    marks: Vec<RunMark>,
     bottom: Option<AnyElement>,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let t = *theme(cx);
     let code = fonts(cx).editor.clone();
+    let overlay =
+        (!marks.is_empty()).then(|| run_marks_overlay(editor, marks, code.clone(), font_size, t));
 
     // The editor is the prompt, one tone behind its results -- and one step
     // more transparent, since it is also one step further from the data.
@@ -290,6 +294,9 @@ fn render_editor_surface(
         .min_h_0()
         .bg(t.panel_glass())
         .p(px(layout::SPACE_LG))
+        // Down the buffer's edge, so an open transaction is in view wherever
+        // the eye is on the text, not only on the bar above it.
+        .when_some(band, |buffer, band| buffer.border_l_2().border_color(band))
         .font_family(code)
         .child(
             Editor::new(editor)
@@ -317,11 +324,14 @@ fn render_editor_surface(
                         .menu("Format Query", Box::new(FormatQuery))
                         .menu("Toggle Line Comment", Box::new(ToggleComment))
                 }),
-        );
+        )
+        .relative()
+        .children(overlay);
     let top = div()
         .size_full()
         .flex()
         .flex_col()
+        .child(run_bar)
         .children(banner)
         .child(buffer)
         .child(toolbar);
@@ -339,9 +349,9 @@ fn render_editor_surface(
         (layout::EDITOR_EMPTY_HEIGHT, layout::RESULTS_EMPTY_HEIGHT)
     };
 
-    // The panel holds the toolbar as well, so its bounds grow by the bar and
-    // the buffer keeps the room the constants were tuned for.
-    let bar = layout::chrome(layout::TAB_HEIGHT);
+    // The panel holds the run bar and the toolbar as well, so its bounds grow
+    // by both and the buffer keeps the room the constants were tuned for.
+    let bar = 2. * layout::chrome(layout::TAB_HEIGHT);
     v_resizable((split, if expanded { "expanded" } else { "compact" }))
         .child(
             resizable_panel()
@@ -448,10 +458,144 @@ fn render_query_surface(
         tab.file
             .as_ref()
             .and_then(|file| render_file_banner(tab.id, file, cx)),
-        render_query_toolbar(&profile.session, profile.config.target(), custom_limit, cx),
+        (
+            render_run_bar(profile, tab, custom_limit, cx),
+            render_query_toolbar(&profile.session, profile.config.target(), cx),
+        ),
+        transaction_state(profile, tab).map(|state| state.color().swatch()),
+        run_marks(tab, cx),
         bottom,
         cx,
     )
+}
+
+/// How a statement that ran from the buffer went, drawn after the end of the
+/// line it ends on.
+#[derive(Debug, PartialEq)]
+pub(crate) struct RunMark {
+    /// The end of that line, as a byte offset into the buffer.
+    pub(crate) at: usize,
+    pub(crate) label: SharedString,
+    pub(crate) ok: bool,
+}
+
+/// The marks for a tab's last run: each of a queue's statements, or the one
+/// statement it ran. Only where the buffer still holds the statement where it
+/// ran, so an edited statement loses its mark, and never over a snapshot,
+/// which knows neither how long its statement took nor that it ran now.
+pub(crate) fn run_marks(tab: &QueryTab, cx: &App) -> Vec<RunMark> {
+    let captured =
+        |grid: &Entity<TableState<ResultGrid>>| grid.read(cx).delegate().captured().is_some();
+    let ran: Vec<(usize, &str, &QueryState)> = match &tab.queue {
+        Some(queue) => queue
+            .done
+            .iter()
+            .filter(|finished| !captured(&finished.grid))
+            .map(|finished| (finished.start, finished.sql.as_str(), &finished.state))
+            .collect(),
+        None => tab
+            .ran_from
+            .iter()
+            .filter(|_| !captured(&tab.results))
+            .map(|(start, sql)| (*start, sql.as_str(), &tab.query))
+            .collect(),
+    };
+    if ran.is_empty() {
+        return Vec::new();
+    }
+    marks_in(&tab.editor.read(cx).value(), ran)
+}
+
+fn marks_in(buffer: &str, ran: Vec<(usize, &str, &QueryState)>) -> Vec<RunMark> {
+    ran.into_iter()
+        .filter_map(|(start, sql, state)| {
+            let label = match state {
+                QueryState::Complete {
+                    elapsed,
+                    rows,
+                    rows_affected,
+                    ..
+                } => match (rows, rows_affected) {
+                    (0, Some(affected)) => {
+                        format!("\u{2713} {elapsed:.1?} \u{b7} {affected} affected")
+                    }
+                    (rows, _) => format!(
+                        "\u{2713} {elapsed:.1?} \u{b7} {}",
+                        crate::ui::row_readout(*rows, *rows)
+                    ),
+                },
+                QueryState::Failed(_) => "\u{2717} failed".to_string(),
+                _ => return None,
+            };
+            if !buffer.get(start..)?.starts_with(sql) {
+                return None;
+            }
+            let end = start + sql.len();
+            let at = end + buffer[end..].find('\n').unwrap_or(buffer.len() - end);
+            Some(RunMark {
+                at,
+                label: label.into(),
+                ok: matches!(state, QueryState::Complete { .. }),
+            })
+        })
+        .collect()
+}
+
+/// Paints `marks` over the editor, past the end of their lines. Painted, not
+/// typed: nothing of it is in the buffer, so it cannot be selected, copied or
+/// run. Read off the editor's layout as it paints, after the editor laid out
+/// this frame, so it follows a scroll without lagging a frame behind.
+fn run_marks_overlay(
+    editor: &Entity<EditorState>,
+    marks: Vec<RunMark>,
+    family: SharedString,
+    font_size: f32,
+    t: Theme,
+) -> impl IntoElement {
+    let editor = editor.clone();
+    let size = px(font_size * 0.85);
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, _, window, cx| {
+            let state = editor.read(cx);
+            let clip = state.input_bounds().intersect(&bounds);
+            let ends: Vec<_> = marks
+                .iter()
+                .filter_map(|mark| Some((mark, state.range_to_bounds(&(mark.at..mark.at))?)))
+                .collect();
+            window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
+                for (mark, end) in ends {
+                    let color = match mark.ok {
+                        true => t.success,
+                        false => t.danger,
+                    };
+                    let run = gpui::TextRun {
+                        len: mark.label.len(),
+                        font: gpui::font(family.clone()),
+                        color: Hsla::from(color).opacity(0.8),
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    let line =
+                        window
+                            .text_system()
+                            .shape_line(mark.label.clone(), size, &[run], None);
+                    let origin = gpui::point(end.right() + px(font_size * 1.5), end.top());
+                    _ = line.paint(
+                        origin,
+                        end.size.height,
+                        gpui::TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    );
+                }
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
 }
 
 /// A file tab's file when the disk no longer has what the tab last read or
@@ -3443,11 +3587,33 @@ fn relation_preview(session: &Session) -> Option<(Option<usize>, usize, bool)> {
 
 /// A run in flight, in the status bar in place of the pager: how long
 /// it has taken, the rows that have streamed in so far, and the way to stop it.
+/// A query tab's is on its run bar instead (`render_run_bar`).
 pub(crate) fn render_running(
     query: &QueryState,
     results: Option<&Entity<TableState<ResultGrid>>>,
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
+    let (readout, cancelling) = running_readout(query, results, cx)?;
+    let t = *theme(cx);
+    Some(
+        div()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(px(layout::SPACE_SM))
+            .child(readout)
+            .child(cancel_button(Some(cancelling), t, cx))
+            .into_any_element(),
+    )
+}
+
+/// How long a run in flight has taken and the rows streamed in so far, and
+/// when its Cancel was sent, if it was. `None` when nothing is running.
+fn running_readout(
+    query: &QueryState,
+    results: Option<&Entity<TableState<ResultGrid>>>,
+    cx: &mut Context<Workspace>,
+) -> Option<(AnyElement, Option<std::time::Instant>)> {
     let QueryState::Running {
         started,
         cancelling,
@@ -3482,39 +3648,39 @@ pub(crate) fn render_running(
         (false, 1..) => "Refreshing".to_string(),
         (false, 0) => "Running".to_string(),
     };
-    // A word rather than an icon: a square or a cross beside a status line
-    // reads as "close this". Once the request is out the label is the only
-    // acknowledgement the click gets, and the statement is still running, so
-    // the button goes inert rather than away.
-    let label = match cancelling {
-        Some(sent) if sent.elapsed() >= CANCEL_PATIENCE => "Still waiting on server…",
-        Some(_) => "Cancelling…",
-        None => "Cancel",
+    let readout = div()
+        .whitespace_nowrap()
+        .text_color(t.text_muted)
+        .child(match filled {
+            Some(_) => what,
+            None => format!("{what} \u{b7} {}", clock(elapsed)),
+        })
+        .into_any_element();
+    Some((readout, *cancelling))
+}
+
+/// The way to stop a run: `None` when nothing is running, which leaves it
+/// drawn but inert, or when its Cancel was sent, if it was.
+///
+/// A word rather than an icon: a square or a cross beside a status line
+/// reads as "close this". Once the request is out the label is the only
+/// acknowledgement the click gets, and the statement is still running, so
+/// the button goes inert rather than away.
+fn cancel_button(
+    running: Option<Option<std::time::Instant>>,
+    t: Theme,
+    cx: &mut Context<Workspace>,
+) -> Button {
+    let label = match running {
+        Some(Some(sent)) if sent.elapsed() >= CANCEL_PATIENCE => "Still waiting on server…",
+        Some(Some(_)) => "Cancelling…",
+        _ => "Cancel",
     };
-    Some(
-        div()
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .gap(px(layout::SPACE_SM))
-            .child(
-                div()
-                    .whitespace_nowrap()
-                    .text_color(t.text_muted)
-                    .child(match filled {
-                        Some(_) => what,
-                        None => format!("{what} \u{b7} {}", clock(elapsed)),
-                    }),
-            )
-            .child(
-                button("cancel-query", label, Tone::Quiet, Control::Compact, t)
-                    .disabled(cancelling.is_some())
-                    .on_click(cx.listener(|workspace, _, window, cx| {
-                        workspace.cancel_query(&CancelQuery, window, cx);
-                    })),
-            )
-            .into_any_element(),
-    )
+    button("cancel-query", label, Tone::Quiet, Control::Compact, t)
+        .disabled(running.is_none_or(|cancelling| cancelling.is_some()))
+        .on_click(cx.listener(|workspace, _, window, cx| {
+            workspace.cancel_query(&CancelQuery, window, cx);
+        }))
 }
 
 /// The preview's row limit and pager, in the status bar: what the
@@ -4087,6 +4253,7 @@ fn render_tab_strip(
                     .child(row_icon(t, icon::SCRATCH_QUERY))
                     .child(label)
                     .children(context_label(profile, this))
+                    .children(transaction_dot(profile, tab))
                     .child(
                         div()
                             .opacity(0.)
@@ -4164,6 +4331,7 @@ fn render_tab_strip(
                             .map(|file| file.path.as_path()),
                     )))
                     .children(context_label(profile, this))
+                    .children(transaction_dot(profile, tab))
                     .child(
                         // An unsaved file's dot sits where the close button
                         // goes, and gives way to it under the pointer.
@@ -4410,12 +4578,9 @@ fn render_tab_strip(
 fn render_query_toolbar(
     session: &Session,
     target: Target,
-    custom_limit: Option<&(LimitTarget, Entity<InputState>)>,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
-    let engine = target.engine;
     let t = *theme(cx);
-    let workspace = cx.entity().downgrade();
     // Drawn only once there is a plan to turn to. Before that the pair would be
     // a control with one working half, which is the same as no control at all.
     // Nor while the pane it flips is hidden.
@@ -4469,9 +4634,8 @@ fn render_query_toolbar(
         .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleResults), cx))
     });
 
-    let save_workspace = workspace.clone();
-    let run_workspace = workspace.clone();
-
+    // What this bar holds is about the results under it; what is about the
+    // buffer is on the run bar over it.
     control_row()
         .gap(px(layout::SPACE_SM))
         // Between the buffer and this bar; the split's handle is under it.
@@ -4482,22 +4646,106 @@ fn render_query_toolbar(
         .children(plan_toggle)
         .child(div().flex_1())
         .children(new_row)
-        .children(session.active_query_tab().map(|_| {
-            icon_button("save-query", icon::SAVE, Tone::Quiet, Control::Compact, t)
-                .tooltip_with_action("Save", &SaveQuery, None)
+        .into_any_element()
+}
+
+/// Where the transaction a query tab's statements run in stands, for the run
+/// bar's pill, the buffer's band and the tab's dot. Only a tab on the
+/// connection's own session: one bound to another database runs on a session
+/// of its own, which the connection's Commit and Roll back do not reach.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum TransactionState {
+    Open,
+    /// Only Roll back ends it: a COMMIT would roll it back.
+    Failed,
+}
+
+impl TransactionState {
+    pub(crate) fn color(self) -> ConnectionColor {
+        match self {
+            Self::Open => ConnectionColor::Orange,
+            Self::Failed => ConnectionColor::Red,
+        }
+    }
+}
+
+pub(crate) fn transaction_state(profile: &Profile, tab: &QueryTab) -> Option<TransactionState> {
+    if tab.binding.is_some() || !profile.in_transaction {
+        return None;
+    }
+    Some(match profile.transaction_failed() {
+        true => TransactionState::Failed,
+        false => TransactionState::Open,
+    })
+}
+
+/// A query tab's chip while its statements run in an open transaction, so
+/// one left open is seen from any tab, not only from its own run bar.
+fn transaction_dot(profile: &Profile, tab: &QueryTab) -> Option<Div> {
+    transaction_state(profile, tab).map(|state| crate::ui::dot(state.color().swatch()))
+}
+
+/// The bar over a query tab's buffer: what is done to the buffer, Run first,
+/// the way to stop it beside it, and the connection's transaction on the
+/// right, which the status bar holds on every other tab.
+fn render_run_bar(
+    profile: &Profile,
+    tab: &QueryTab,
+    custom_limit: Option<&(LimitTarget, Entity<InputState>)>,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let engine = profile.config.engine();
+    let t = *theme(cx);
+    let workspace = cx.entity().downgrade();
+    let save_workspace = workspace.clone();
+    let run_workspace = workspace.clone();
+    // A queue run at once only holds the slot open while each statement
+    // streams into its own entry, so the one in front is read, as the status
+    // bar read it before this bar existed.
+    let (state, results) = match tab.queue.as_ref().is_some_and(|queue| queue.at_once()) {
+        true => tab.shown(),
+        false => (&tab.query, &tab.results),
+    };
+    let running = running_readout(state, Some(results), cx);
+    let cancelling = running.as_ref().map(|(_, cancelling)| *cancelling);
+    let pill = transaction_state(profile, tab).map(|state| {
+        let color = state.color();
+        div()
+            .debug_selector(|| "transaction-pill".into())
+            .flex_shrink_0()
+            .whitespace_nowrap()
+            .px(px(layout::SPACE_SM))
+            .rounded_full()
+            .bg(color.fill())
+            .text_color(color.ink(t))
+            .child(match state {
+                TransactionState::Open => "Transaction open",
+                TransactionState::Failed => "Transaction failed",
+            })
+    });
+
+    control_row()
+        .debug_selector(|| "run-bar".into())
+        .gap(px(layout::SPACE_SM))
+        .border_b_1()
+        .border_color(t.border)
+        .text_size(px(layout::chrome(layout::TEXT_SM)))
+        .child({
+            // Filled where its neighbours are ghosts: running the buffer is
+            // what the surface is for, and the fill is the only hierarchy
+            // available without spending a colour on it.
+            icon_button("run-query", icon::RUN, Tone::Primary, Control::Compact, t)
+                .tooltip_with_action("Run", &RunQuery, None)
                 .on_click(move |_, window, cx| {
-                    _ = save_workspace.update(cx, |workspace, cx| {
-                        workspace.save_query(&SaveQuery, window, cx);
+                    _ = run_workspace.update(cx, |workspace, cx| {
+                        workspace.run_query(&RunQuery, window, cx);
                     });
                 })
-        }))
-        .children(session.active_query_tab().map(|tab| {
-            let target = LimitTarget::Query(tab.id);
-            let editing = custom_limit
-                .filter(|(editing, _)| *editing == target)
-                .map(|(_, input)| input);
-            row_limit_menu(target, tab.row_limit, editing, t)
-        }))
+        })
+        // Drawn while idle too, inert, so it is where the eye left it when a
+        // run needs stopping.
+        .child(cancel_button(cancelling, t, cx))
+        .children(running.map(|(readout, _)| readout))
         // Beside Run, because it asks about the same statement Run would run.
         // A menu rather than a button: the two modes differ by whether the
         // statement is executed, and a single button would have to pick one of
@@ -4537,18 +4785,25 @@ fn render_query_toolbar(
                     })
                 }),
         )
-        .child({
-            // Filled where its neighbours are ghosts: running the buffer is
-            // what the surface is for, and the fill is the only hierarchy
-            // available without spending a colour on it.
-            icon_button("run-query", icon::RUN, Tone::Primary, Control::Compact, t)
-                .tooltip_with_action("Run", &RunQuery, None)
+        .child(
+            icon_button("save-query", icon::SAVE, Tone::Quiet, Control::Compact, t)
+                .tooltip_with_action("Save", &SaveQuery, None)
                 .on_click(move |_, window, cx| {
-                    _ = run_workspace.update(cx, |workspace, cx| {
-                        workspace.run_query(&RunQuery, window, cx);
+                    _ = save_workspace.update(cx, |workspace, cx| {
+                        workspace.save_query(&SaveQuery, window, cx);
                     });
-                })
+                }),
+        )
+        .child({
+            let target = LimitTarget::Query(tab.id);
+            let editing = custom_limit
+                .filter(|(editing, _)| *editing == target)
+                .map(|(_, input)| input);
+            row_limit_menu(target, tab.row_limit, editing, t)
         })
+        .child(div().flex_1())
+        .children(pill)
+        .children(render_transaction(profile, cx))
         .into_any_element()
 }
 
@@ -4996,6 +5251,41 @@ mod tests {
     use lsp_types::CompletionItem;
 
     use super::*;
+
+    #[test]
+    fn a_mark_follows_the_line_its_statement_ends_on_and_leaves_an_edited_one() {
+        let buffer = "SELECT a FROM t\nUNION\nSELECT a FROM u; -- both\nSELECT 2";
+        let done = QueryState::Complete {
+            rows: 3,
+            bytes: 0,
+            elapsed: std::time::Duration::from_millis(12),
+            rows_affected: None,
+            messages: Vec::new(),
+        };
+        let failed = QueryState::Failed(crate::db::DbError {
+            message: "no".into(),
+            position: None,
+        });
+        let union = "SELECT a FROM t\nUNION\nSELECT a FROM u";
+        let last = buffer.find("SELECT 2").unwrap();
+        let marks = marks_in(buffer, vec![(0, union, &done), (last, "SELECT 2", &failed)]);
+        assert_eq!(
+            marks,
+            [
+                RunMark {
+                    at: buffer.find(" -- both").unwrap() + " -- both".len(),
+                    label: "\u{2713} 12.0ms \u{b7} 3 rows".into(),
+                    ok: true,
+                },
+                RunMark {
+                    at: buffer.len(),
+                    label: "\u{2717} failed".into(),
+                    ok: false,
+                },
+            ]
+        );
+        assert!(marks_in("SELECT b FROM t", vec![(0, "SELECT a FROM t", &done)]).is_empty());
+    }
 
     #[test]
     fn copy_json_clicks_on_one_result_share_a_write_and_the_latest_click_lands() {

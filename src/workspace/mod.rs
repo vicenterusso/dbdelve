@@ -2208,17 +2208,12 @@ impl Render for Workspace {
                 .session
                 .active_query_tab()
                 .is_some_and(|tab| tab.snapshot_refresh(profile.config.engine(), cx).is_some());
-        // A query tab's own slot rather than the result in front: a queue run
-        // in turn can be showing a statement that finished while the next one
-        // runs. Run at once, the slot only holds the run open, and each
-        // statement streams into its own entry, so the one in front is read.
-        let running = match profile.session.active_query_tab() {
-            Some(tab) if tab.queue.as_ref().is_some_and(|queue| queue.at_once()) => {
-                let (state, results) = tab.shown();
-                views::render_running(state, Some(results), cx)
-            }
-            Some(tab) => views::render_running(&tab.query, Some(&tab.results), cx),
-            None => profile.session.active_query().and_then(|query| {
+        // A query tab's run, and the connection's transaction, are on its
+        // run bar instead (`views::render_run_bar`).
+        let on_query = profile.session.active_query_tab().is_some();
+        let running = match on_query {
+            true => None,
+            false => profile.session.active_query().and_then(|query| {
                 views::render_running(query, profile.session.active_results(), cx)
             }),
         };
@@ -2227,7 +2222,9 @@ impl Render for Workspace {
         let view_sorting = views::render_view_sorting(profile, cx);
         let edit_mode = views::render_edit_mode(profile, cx);
         let apply_label = views::apply_label(views::view_edit_mode(profile));
-        let transaction = views::render_transaction(profile, cx);
+        let transaction = (!on_query)
+            .then(|| views::render_transaction(profile, cx))
+            .flatten();
         let hidden_columns = views::render_hidden_columns(profile, cx);
         let relation = profile
             .session

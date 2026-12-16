@@ -921,6 +921,26 @@ The shape a change to the main pane has to fit (`session.rs`, with the
   it close; a name does not. Two tabs may share one, since nothing finds a tab
   by it, and an empty field takes it off. A file tab is never named: it is
   called by its file, and a name would hide which file a Save writes.
+- **A query tab's run bar sits over its buffer** (`views::render_run_bar`):
+  Run, the Cancel beside it (drawn inert while idle, so it is where the eye
+  left it), the run's clock while one is in flight, Explain, Save and the row
+  limit, and on the right the connection's Tx control, which the status bar
+  holds only on other tabs. The bar under the buffer keeps what is about the
+  results: their toggle, Data and Plan, Insert. An open transaction on the
+  connection's own session (`views::transaction_state`; a bound tab's session
+  is another) is a pill on that bar, a dot on each of its tabs' chips and a
+  band down the buffer's edge, red once only Roll back can end it. No clock
+  of how long it has been open: that would redraw every second for as long as
+  it stays open, the repeating-animation hazard in `AGENTS.md`.
+- **A statement that ran leaves its time after it** (`views::run_marks`): a
+  ✓ with the time and the rows, or a ✗, past the end of the line it ends on,
+  one per statement of a queue. Painted over the editor by a canvas that
+  reads `range_to_bounds` as it paints, after the editor laid out the frame,
+  and never typed into the buffer (an inline completion would be, Tab taking
+  it into the user's SQL). A mark goes once the buffer no longer holds its
+  statement where it ran, and is never drawn over a snapshot, which knows
+  neither the time nor that it ran now. The gutter would be the place for
+  it, but the editor (gpui-base) has no way to draw there.
 - **A query tab is untitled or bound to a `.sql` file** (`QueryTab::file`,
   a `FileBinding`: the path, the text as last read or written, whether
   the file began with a byte order mark, and its `sql_file::Stamp`, the
