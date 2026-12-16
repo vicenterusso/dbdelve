@@ -5225,7 +5225,7 @@ folder = "Hot"
     #[test]
     fn every_colour_survives_its_slug() {
         for colour in ConnectionColor::ALL {
-            assert_eq!(ConnectionColor::from_slug(colour.slug()), Some(colour));
+            assert_eq!(ConnectionColor::from_slug(&colour.slug()), Some(colour));
         }
     }
 
