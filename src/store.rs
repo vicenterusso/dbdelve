@@ -5171,7 +5171,7 @@ folder = "Hot"
             password_command: None,
             password_expires: None,
             next_query_id: Some(0),
-            color: Some(ConnectionColor::Purple.slug().to_string()),
+            color: Some(ConnectionColor::Purple.slug()),
             mode: None,
             confirmed: Vec::new(),
             open_query: None,
@@ -5229,7 +5229,7 @@ folder = "Hot"
     #[test]
     fn every_colour_survives_its_slug() {
         for colour in ConnectionColor::ALL {
-            assert_eq!(ConnectionColor::from_slug(colour.slug()), Some(colour));
+            assert_eq!(ConnectionColor::from_slug(&colour.slug()), Some(colour));
         }
     }
 

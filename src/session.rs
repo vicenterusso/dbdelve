@@ -1114,7 +1114,7 @@ impl Profile {
             password_command: password_command.map(|command| command.command.clone()),
             password_expires: password_command.map(|command| command.expires),
             next_query_id: Some(self.session.next_query_id),
-            color: self.color.map(|color| color.slug().to_string()),
+            color: self.color.map(ConnectionColor::slug),
             mode: Some(self.mode.slug().to_string()),
             include_databases: self.include.databases.clone(),
             include_schemas: self.include.schemas.clone(),

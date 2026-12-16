@@ -563,6 +563,10 @@ pub enum ConnectionColor {
     Green,
     Blue,
     Purple,
+    /// A colour picked by hand, as `0xRRGGBB`. Only its hue and chroma are
+    /// kept: every lightness below is still the palette's, so a hand-picked
+    /// colour reads in every theme as the seven do.
+    Custom(u32),
 }
 
 impl ConnectionColor {
@@ -585,10 +589,13 @@ impl ConnectionColor {
             Self::Green => "Green",
             Self::Blue => "Blue",
             Self::Purple => "Purple",
+            Self::Custom(_) => "Custom",
         }
     }
 
-    pub fn slug(self) -> &'static str {
+    /// How `profiles.toml` spells it: a palette colour's name, or a picked
+    /// one's `#rrggbb` as it was picked.
+    pub fn slug(self) -> String {
         match self {
             Self::Gray => "gray",
             Self::Red => "red",
@@ -597,10 +604,18 @@ impl ConnectionColor {
             Self::Green => "green",
             Self::Blue => "blue",
             Self::Purple => "purple",
+            Self::Custom(rgb) => return format!("#{rgb:06x}"),
         }
+        .to_string()
     }
 
     pub fn from_slug(s: &str) -> Option<Self> {
+        if let Some(hex) = s.strip_prefix('#') {
+            return (hex.len() == 6)
+                .then(|| u32::from_str_radix(hex, 16).ok())
+                .flatten()
+                .map(Self::Custom);
+        }
         Self::ALL.into_iter().find(|color| color.slug() == s)
     }
 
@@ -641,6 +656,10 @@ impl ConnectionColor {
             Self::Green => (0.150, 145.0),
             Self::Blue => (0.140, 250.0),
             Self::Purple => (0.170, 305.0),
+            Self::Custom(rgb) => {
+                let picked = Oklch::from_srgb(Srgb::from_hex(rgb));
+                (picked.c.min(CUSTOM_CHROMA), picked.h)
+            }
         };
         Oklch::new(lightness, chroma, hue).to_srgb()
     }
@@ -709,6 +728,10 @@ pub fn engine_brand(engine: Engine, theme: Theme, planes: &[Srgb]) -> Srgb {
 }
 
 const SWATCH_LIGHTNESS: f32 = 0.65;
+/// A picked colour's chroma ceiling, at the palette's Green and Orange: past
+/// it, most hues leave the sRGB gamut at the band's lightness and clip, which
+/// moves the lightness the legibility tests hold.
+const CUSTOM_CHROMA: f32 = 0.15;
 const INK_LIGHTNESS_DARK: f32 = 0.84;
 const INK_LIGHTNESS_LIGHT: f32 = 0.38;
 const BAND_LIGHTNESS_DARK: f32 = 0.35;
@@ -2200,6 +2223,31 @@ pub(crate) fn restored_fonts(stored: Option<store::StoredFonts>, available: &[St
 mod tests {
     use super::*;
 
+    /// The palette, and a picked colour every 30 degrees at full saturation,
+    /// so the legibility tests hold for whatever is picked.
+    fn every_color() -> impl Iterator<Item = ConnectionColor> {
+        let picked = (0..12).map(|step| {
+            let hue = Oklch::new(SWATCH_LIGHTNESS, 0.3, step as f32 * 30.0).to_srgb();
+            ConnectionColor::Custom(u32::from_str_radix(&hue.hex()[1..], 16).unwrap())
+        });
+        ConnectionColor::ALL.into_iter().chain(picked)
+    }
+
+    #[test]
+    fn a_picked_colour_keeps_its_hue_and_is_written_as_picked() {
+        let teal = ConnectionColor::Custom(0x2bb3a0);
+        assert_eq!(teal.slug(), "#2bb3a0");
+        assert_eq!(ConnectionColor::from_slug("#2bb3a0"), Some(teal));
+        assert_eq!(ConnectionColor::from_slug("#2bb3a"), None);
+        assert_eq!(ConnectionColor::from_slug("#zzzzzz"), None);
+        let (picked, shown) = (
+            Oklch::from_srgb(Srgb::from_hex(0x2bb3a0)),
+            Oklch::from_srgb(teal.swatch()),
+        );
+        assert!((picked.h - shown.h).abs() < 2.0, "{picked:?} {shown:?}");
+        assert!((shown.l - SWATCH_LIGHTNESS).abs() < 0.01);
+    }
+
     #[gpui::test]
     fn installing_a_theme_sets_the_window_border(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
@@ -2331,7 +2379,7 @@ mod tests {
     #[test]
     fn the_titlebar_logo_stands_off_every_band_and_chip() {
         for t in Theme::all() {
-            for color in ConnectionColor::ALL {
+            for color in every_color() {
                 for (name, plane) in [
                     ("band", color.band(t).flatten(t.surface)),
                     ("chip", color.chip(t)),
@@ -2516,7 +2564,7 @@ mod tests {
         // the same frost and the wallpaper cancels out.
         let level = |c: Srgb| (c.r + c.g + c.b) / 3.0 * 255.0;
         for t in Theme::all() {
-            for color in ConnectionColor::ALL {
+            for color in every_color() {
                 let fill = color.chip(t);
                 let step = (level(fill) - level(t.surface)).abs();
                 assert!(
@@ -2574,7 +2622,7 @@ mod tests {
     #[test]
     fn a_coloured_titlebar_keeps_its_text_legible_in_every_theme() {
         for t in Theme::all() {
-            for color in ConnectionColor::ALL {
+            for color in every_color() {
                 let band = color.band(t).flatten(t.surface);
                 check(t, "the titlebar's text", t.text, band, AA_TEXT);
                 // Muted text in the titlebar is icons and a short label, never
@@ -2588,7 +2636,7 @@ mod tests {
     #[test]
     fn a_tinted_tab_chip_reads_in_every_theme() {
         for t in Theme::all() {
-            for color in ConnectionColor::ALL {
+            for color in every_color() {
                 // The chip in front of a coloured connection sits on the band,
                 // over the panel the editor is on, under the tab's name.
                 let ground = color.band(t).flatten(t.panel);
@@ -2609,7 +2657,7 @@ mod tests {
     #[test]
     fn a_tinted_sidebar_row_reads_in_every_theme() {
         for t in Theme::all() {
-            for color in ConnectionColor::ALL {
+            for color in every_color() {
                 // A coloured connection's whole row sits on this, under the
                 // name, the host and the count.
                 let bg = color.fill().flatten(t.surface);
@@ -2645,7 +2693,7 @@ mod tests {
             (d(a.r, b.r) + d(a.g, b.g) + d(a.b, b.b)).sqrt()
         };
         for t in Theme::all() {
-            for band_color in ConnectionColor::ALL {
+            for band_color in every_color() {
                 let band = band_color.band(t).flatten(t.surface);
                 let pills = [
                     ("a Green mode", ConnectionColor::Green.chip(t)),
@@ -2674,7 +2722,7 @@ mod tests {
             Theme::light(),
             Theme::light().glassed("DBDelve Light Glass"),
         ] {
-            for color in ConnectionColor::ALL {
+            for color in every_color() {
                 let fixed = match (t.is_glass, t.appearance) {
                     (true, _) => color.swatch().alpha(GLASS_BAND_ALPHA),
                     (false, Appearance::Dark) => color.at(BAND_LIGHTNESS_DARK).opaque(),
@@ -3217,7 +3265,7 @@ mod tests {
             }
             check(t, "danger on the editor", t.danger, editor, AA_LARGE);
             check(t, "danger on the results", t.danger, results, AA_LARGE);
-            for color in ConnectionColor::ALL {
+            for color in every_color() {
                 let band = color.band(t).flatten(chrome);
                 check(t, "the titlebar's text", t.text, band, AA_TEXT);
             }
