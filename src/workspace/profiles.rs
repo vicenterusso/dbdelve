@@ -4559,6 +4559,7 @@ fn first_buffer(name: Option<String>) -> Vec<store::StoredQueryTab> {
         saved_hash: None,
         kept_mine: false,
         asking: false,
+        title: None,
     }]
 }
 
@@ -5233,6 +5234,7 @@ target = 'i-0123456789abcdef0'
             saved_hash: None,
             kept_mine: false,
             asking: false,
+            title: None,
         };
         // A connection just made.
         assert_eq!(first_buffer(None), std::slice::from_ref(&blank));
@@ -5261,6 +5263,7 @@ target = 'i-0123456789abcdef0'
             saved_hash: None,
             kept_mine: false,
             asking: false,
+            title: None,
         }];
         assert_eq!(stored_buffers(open.clone(), Some(3), None), open);
     }
