@@ -1547,6 +1547,8 @@ fn render_results(
     let t = *theme(cx);
     let grid = results.read(cx).delegate();
     let json = session.shown_json_results(cx);
+    let staged = (json.is_none() && grid.pending_count() > 0)
+        .then(|| (grid.pending_count(), grid.holds_rows()));
     let switch = session.offers_json_results(cx).then(|| {
         let blocked = session.json_blocked(cx);
         control_row().border_b_1().border_color(t.border).children(
@@ -1618,12 +1620,78 @@ fn render_results(
         .flex_col()
         .children(query_tab.and_then(|tab| result_switcher(tab, cx)))
         .children(switch)
+        .children(staged.map(|(pending, holds_rows)| {
+            let mode = session.edit_mode(session.active);
+            render_edit_bar(pending, holds_rows, mode, t, cx)
+        }))
         .child(
             div()
                 .flex_1()
                 .min_h_0()
                 .when(json.is_some(), |pane| pane.track_focus(&session.json_focus))
                 .child(content),
+        )
+        .into_any_element()
+}
+
+/// The staged edits of the grid in front, over that grid: how many, and what
+/// drops or applies them. Over the grid rather than under it, where the eye
+/// already is while typing into a cell. Apply opens the review of the
+/// statements it would run (`AGENTS.md` hard rule 1), so it says so; a Row
+/// view sends its row, as Save does.
+fn render_edit_bar(
+    pending: usize,
+    holds_rows: bool,
+    mode: EditMode,
+    t: Theme,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let noun = match (holds_rows, pending) {
+        (false, 1) => "edit",
+        (false, _) => "edits",
+        (true, 1) => "change",
+        (true, _) => "changes",
+    };
+    let apply = match mode {
+        EditMode::Row => apply_label(Some(mode)),
+        _ => "Preview & apply\u{2026}",
+    };
+    control_row()
+        .debug_selector(|| "edit-bar".into())
+        .gap(px(layout::SPACE_SM))
+        .border_b_1()
+        .border_color(t.border)
+        .text_size(px(layout::chrome(layout::TEXT_SM)))
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .text_color(t.text_muted)
+                .child(format!("{pending} pending {noun}")),
+        )
+        .child(div().flex_1())
+        .child(
+            icon_label_button(
+                "discard-edits",
+                icon::CLOSE,
+                "Discard",
+                Tone::Quiet,
+                Control::Compact,
+                t,
+            )
+            .debug_selector(|| "discard-edits".into())
+            .on_click(cx.listener(|workspace, _, window, cx| {
+                workspace.discard_edits(&crate::actions::DiscardEdits, window, cx);
+            })),
+        )
+        .child(
+            icon_label_button("apply-edits", icon::CHECK, apply, Tone::Primary, Control::Compact, t)
+                .debug_selector(|| "apply-edits".into())
+                .on_click(cx.listener(|workspace, _, window, cx| {
+                    workspace.apply_edits(&crate::actions::ApplyEdits, window, cx);
+                })),
         )
         .into_any_element()
 }
