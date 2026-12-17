@@ -80,7 +80,7 @@ use crate::{
         group_thousands, icon_button, icon_label_button, key_hint, keycap_text, kind_color,
         object_icon, reconnect_button, row_icon, section_label,
     },
-    workspace::error_in_buffer,
+    workspace::{error_in_buffer, error_span},
 };
 
 /// What the row panel needs that is not part of any one tab: whether it is
@@ -281,8 +281,10 @@ fn render_editor_surface(
 ) -> AnyElement {
     let t = *theme(cx);
     let code = fonts(cx).editor.clone();
-    let overlay =
-        (!marks.is_empty()).then(|| run_marks_overlay(editor, marks, code.clone(), font_size, t));
+    let overlay = (!marks.is_empty()).then(|| {
+        let workspace = cx.entity().downgrade();
+        run_marks_overlay(editor, marks, code.clone(), font_size, t, workspace)
+    });
 
     // The editor is the prompt, one tone behind its results -- and one step
     // more transparent, since it is also one step further from the data.
@@ -477,6 +479,11 @@ pub(crate) struct RunMark {
     pub(crate) at: usize,
     pub(crate) label: SharedString,
     pub(crate) ok: bool,
+    /// Where in the buffer a failure's error points, underlined.
+    pub(crate) error: Option<std::ops::Range<usize>>,
+    /// The tab and the result a click on the mark shows: the queue's chip
+    /// for that statement, or the one result.
+    pub(crate) shows: (u64, usize),
 }
 
 /// The marks for a tab's last run: each of a queue's statements, or the one
@@ -486,45 +493,71 @@ pub(crate) struct RunMark {
 pub(crate) fn run_marks(tab: &QueryTab, cx: &App) -> Vec<RunMark> {
     let captured =
         |grid: &Entity<TableState<ResultGrid>>| grid.read(cx).delegate().captured().is_some();
-    let ran: Vec<(usize, &str, &QueryState)> = match &tab.queue {
+    let ran: Vec<(usize, usize, &str, &QueryState)> = match &tab.queue {
         Some(queue) => queue
             .done
             .iter()
-            .filter(|finished| !captured(&finished.grid))
-            .map(|finished| (finished.start, finished.sql.as_str(), &finished.state))
+            .enumerate()
+            .filter(|(_, finished)| !captured(&finished.grid))
+            .map(|(index, finished)| {
+                (
+                    index,
+                    finished.start,
+                    finished.sql.as_str(),
+                    &finished.state,
+                )
+            })
             .collect(),
         None => tab
             .ran_from
             .iter()
             .filter(|_| !captured(&tab.results))
-            .map(|(start, sql)| (*start, sql.as_str(), &tab.query))
+            .map(|(start, sql)| (0, *start, sql.as_str(), &tab.query))
             .collect(),
     };
     if ran.is_empty() {
         return Vec::new();
     }
-    marks_in(&tab.editor.read(cx).value(), ran)
+    marks_in(&tab.editor.read(cx).value(), tab.id, ran)
 }
 
-fn marks_in(buffer: &str, ran: Vec<(usize, &str, &QueryState)>) -> Vec<RunMark> {
+/// The longest error a mark spells out; the results pane has the rest.
+const MARK_ERROR_CHARS: usize = 80;
+
+fn marks_in(buffer: &str, tab: u64, ran: Vec<(usize, usize, &str, &QueryState)>) -> Vec<RunMark> {
     ran.into_iter()
-        .filter_map(|(start, sql, state)| {
-            let label = match state {
+        .filter_map(|(result, start, sql, state)| {
+            let (label, error) = match state {
                 QueryState::Complete {
                     elapsed,
                     rows,
                     rows_affected,
                     ..
                 } => match (rows, rows_affected) {
-                    (0, Some(affected)) => {
-                        format!("\u{2713} {elapsed:.1?} \u{b7} {affected} affected")
-                    }
-                    (rows, _) => format!(
-                        "\u{2713} {elapsed:.1?} \u{b7} {}",
-                        crate::ui::row_readout(*rows, *rows)
+                    (0, Some(affected)) => (
+                        format!("\u{2713} {elapsed:.1?} \u{b7} {affected} affected"),
+                        None,
+                    ),
+                    (rows, _) => (
+                        format!(
+                            "\u{2713} {elapsed:.1?} \u{b7} {}",
+                            crate::ui::row_readout(*rows, *rows)
+                        ),
+                        None,
                     ),
                 },
-                QueryState::Failed(_) => "\u{2717} failed".to_string(),
+                QueryState::Failed(error) => {
+                    let line = error.message.lines().next().unwrap_or_default().trim();
+                    let mut label: String = line.chars().take(MARK_ERROR_CHARS).collect();
+                    if label.len() < line.len() {
+                        label.push('\u{2026}');
+                    }
+                    let span = error
+                        .position
+                        .and_then(|position| error_span(buffer, start, sql, position))
+                        .map(|(_, span)| span);
+                    (format!("\u{2717} {label}"), span)
+                }
                 _ => return None,
             };
             if !buffer.get(start..)?.starts_with(sql) {
@@ -536,21 +569,31 @@ fn marks_in(buffer: &str, ran: Vec<(usize, &str, &QueryState)>) -> Vec<RunMark> 
                 at,
                 label: label.into(),
                 ok: matches!(state, QueryState::Complete { .. }),
+                error,
+                shows: (tab, result),
             })
         })
         .collect()
 }
 
-/// Paints `marks` over the editor, past the end of their lines. Painted, not
-/// typed: nothing of it is in the buffer, so it cannot be selected, copied or
-/// run. Read off the editor's layout as it paints, after the editor laid out
-/// this frame, so it follows a scroll without lagging a frame behind.
+/// Paints `marks` over the editor, past the end of their lines, and a line
+/// under where a failure's error points. Painted, not typed: nothing of it is
+/// in the buffer, so it cannot be selected, copied or run. Read off the
+/// editor's layout as it paints, after the editor laid out this frame, so it
+/// follows a scroll without lagging a frame behind. A click on a mark shows
+/// that statement's result, taken before the editor sees it, which would
+/// otherwise move the cursor to the end of the line.
+///
+/// ponytail: the pointer stays the editor's I-beam over a mark. A hand needs a
+/// hitbox, which is laid out before the editor's layout is known; inserting
+/// one a frame late is the upgrade.
 fn run_marks_overlay(
     editor: &Entity<EditorState>,
     marks: Vec<RunMark>,
     family: SharedString,
     font_size: f32,
     t: Theme,
+    workspace: gpui::WeakEntity<Workspace>,
 ) -> impl IntoElement {
     let editor = editor.clone();
     let size = px(font_size * 0.85);
@@ -561,18 +604,36 @@ fn run_marks_overlay(
             let clip = state.input_bounds().intersect(&bounds);
             let ends: Vec<_> = marks
                 .iter()
-                .filter_map(|mark| Some((mark, state.range_to_bounds(&(mark.at..mark.at))?)))
+                .filter_map(|mark| {
+                    let end = state.range_to_bounds(&(mark.at..mark.at))?;
+                    let error = mark.error.as_ref().and_then(|error| state.range_to_bounds(error));
+                    Some((mark, end, error))
+                })
                 .collect();
+            let mut shown = Vec::new();
             window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
-                for (mark, end) in ends {
-                    let color = match mark.ok {
+                for (mark, end, error) in ends {
+                    let color = Hsla::from(match mark.ok {
                         true => t.success,
                         false => t.danger,
-                    };
+                    });
+                    if let Some(under) = error {
+                        // An error at a space or at the end points at no
+                        // character, and still gets a character's width.
+                        let width = under.size.width.max(px(font_size * 0.6));
+                        let thickness = px(1.5);
+                        window.paint_quad(gpui::fill(
+                            gpui::Bounds::new(
+                                gpui::point(under.left(), under.bottom() - thickness),
+                                gpui::size(width, thickness),
+                            ),
+                            color,
+                        ));
+                    }
                     let run = gpui::TextRun {
                         len: mark.label.len(),
                         font: gpui::font(family.clone()),
-                        color: Hsla::from(color).opacity(0.8),
+                        color: color.opacity(0.8),
                         background_color: None,
                         underline: None,
                         strikethrough: None,
@@ -582,6 +643,8 @@ fn run_marks_overlay(
                             .text_system()
                             .shape_line(mark.label.clone(), size, &[run], None);
                     let origin = gpui::point(end.right() + px(font_size * 1.5), end.top());
+                    let label = gpui::Bounds::new(origin, gpui::size(line.width, end.size.height));
+                    shown.push((label.intersect(&clip), mark.shows));
                     _ = line.paint(
                         origin,
                         end.size.height,
@@ -591,6 +654,22 @@ fn run_marks_overlay(
                         cx,
                     );
                 }
+            });
+            window.on_mouse_event(move |event: &gpui::MouseDownEvent, phase, _, cx| {
+                if phase != gpui::DispatchPhase::Capture
+                    || event.button != gpui::MouseButton::Left
+                {
+                    return;
+                }
+                let Some(&(_, (tab, result))) =
+                    shown.iter().find(|(label, _)| label.contains(&event.position))
+                else {
+                    return;
+                };
+                cx.stop_propagation();
+                _ = workspace.update(cx, |workspace, cx| {
+                    workspace.show_queued_result(crate::session::Tab::Query(tab), result, cx);
+                });
             });
         },
     )
@@ -5244,7 +5323,7 @@ mod tests {
 
     #[test]
     fn a_mark_follows_the_line_its_statement_ends_on_and_leaves_an_edited_one() {
-        let buffer = "SELECT a FROM t\nUNION\nSELECT a FROM u; -- both\nSELECT 2";
+        let buffer = "SELECT a FROM t\nUNION\nSELECT a FROM u; -- both\nSELECT oc FROM t";
         let done = QueryState::Complete {
             rows: 3,
             bytes: 0,
@@ -5253,12 +5332,16 @@ mod tests {
             messages: Vec::new(),
         };
         let failed = QueryState::Failed(crate::db::DbError {
-            message: "no".into(),
-            position: None,
+            message: "column \"oc\" does not exist\nHINT: Perhaps you meant \"id\".".into(),
+            position: Some("SELECT o".len()),
         });
         let union = "SELECT a FROM t\nUNION\nSELECT a FROM u";
-        let last = buffer.find("SELECT 2").unwrap();
-        let marks = marks_in(buffer, vec![(0, union, &done), (last, "SELECT 2", &failed)]);
+        let last = buffer.find("SELECT oc").unwrap();
+        let marks = marks_in(
+            buffer,
+            7,
+            vec![(0, 0, union, &done), (1, last, "SELECT oc FROM t", &failed)],
+        );
         assert_eq!(
             marks,
             [
@@ -5266,15 +5349,19 @@ mod tests {
                     at: buffer.find(" -- both").unwrap() + " -- both".len(),
                     label: "\u{2713} 12.0ms \u{b7} 3 rows".into(),
                     ok: true,
+                    error: None,
+                    shows: (7, 0),
                 },
                 RunMark {
                     at: buffer.len(),
-                    label: "\u{2717} failed".into(),
+                    label: "\u{2717} column \"oc\" does not exist".into(),
                     ok: false,
+                    error: Some(last + "SELECT ".len()..last + "SELECT oc".len()),
+                    shows: (7, 1),
                 },
             ]
         );
-        assert!(marks_in("SELECT b FROM t", vec![(0, "SELECT a FROM t", &done)]).is_empty());
+        assert!(marks_in("SELECT b FROM t", 7, vec![(0, 0, "SELECT a FROM t", &done)]).is_empty());
     }
 
     #[test]

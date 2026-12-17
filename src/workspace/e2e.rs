@@ -37354,6 +37354,47 @@ fn an_open_transaction_is_on_the_run_bar_until_it_ends(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn a_click_on_a_statements_mark_shows_that_statements_result(cx: &mut TestAppContext) {
+    store::tests::with_home(|| {
+        let (workspace, cx) = launch_on_sqlite_holding(cx, BIRDS);
+        cx.executor().allow_parking();
+        let sql = "select name from birds;\nselect id from birds;";
+        let editor = cx.update(|window, cx| {
+            let editor = workspace
+                .read(cx)
+                .profile()
+                .and_then(|profile| profile.session.active_query_tab())
+                .unwrap()
+                .editor
+                .clone();
+            editor.update(cx, |input, cx| {
+                input.set_value(sql, window, cx);
+                input.set_selected_range(0..sql.len(), cx);
+            });
+            editor
+        });
+        cx.dispatch_action(crate::actions::RunQuery);
+        settle(cx);
+        let showing = |cx: &mut VisualTestContext| {
+            query_tab(&workspace, cx, |tab, _, _| tab.queue.as_ref().unwrap().showing)
+        };
+        assert_eq!(showing(cx), 1, "the last statement's result is in front");
+
+        let at = query_tab(&workspace, cx, |tab, _, cx| crate::views::run_marks(tab, cx)[0].at);
+        let end = cx
+            .update(|_, cx| editor.read(cx).range_to_bounds(&(at..at)))
+            .expect("the first statement's line is laid out");
+        cx.simulate_click(
+            gpui::point(end.right() + gpui::px(40.), end.center().y),
+            gpui::Modifiers::default(),
+        );
+        settle(cx);
+        assert_eq!(showing(cx), 0, "the click showed the first statement's");
+        quit(workspace, cx);
+    });
+}
+
+#[gpui::test]
 fn a_run_leaves_its_time_after_the_statement_until_the_statement_is_edited(
     cx: &mut TestAppContext,
 ) {
