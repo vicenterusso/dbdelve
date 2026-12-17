@@ -588,7 +588,7 @@ fn marks_in(buffer: &str, tab: u64, ran: Vec<(usize, usize, &str, &QueryState)>)
 /// that statement's result, taken before the editor sees it, which would
 /// otherwise move the cursor to the end of the line.
 ///
-/// A faint `;` is painted at each of `ends`, where a statement ends with
+/// A faint `;` is painted at each of `implied`, where a statement ends with
 /// none typed ([`crate::sql::implied_ends`]), so a blank line that split two
 /// statements shows that it did.
 ///
@@ -597,7 +597,7 @@ fn marks_in(buffer: &str, tab: u64, ran: Vec<(usize, usize, &str, &QueryState)>)
 /// one a frame late is the upgrade.
 fn run_marks_overlay(
     editor: &Entity<EditorState>,
-    (marks, ends): (Vec<RunMark>, Vec<usize>),
+    (marks, implied): (Vec<RunMark>, Vec<usize>),
     family: SharedString,
     font_size: f32,
     t: Theme,
@@ -621,7 +621,7 @@ fn run_marks_overlay(
                     Some((mark, end, error))
                 })
                 .collect();
-            let semicolons: Vec<_> = ends
+            let semicolons: Vec<_> = implied
                 .iter()
                 .filter_map(|&end| state.range_to_bounds(&(end..end)))
                 .collect();
