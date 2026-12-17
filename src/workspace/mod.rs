@@ -27,6 +27,7 @@ mod import_rows;
 mod launch;
 mod modes;
 mod objects;
+mod parameters;
 mod profiles;
 mod projects;
 mod queries;
@@ -495,6 +496,13 @@ pub(crate) struct Workspace {
     pub(crate) last_filter_request: u64,
     /// The New User, New Role, Edit or Reset Password dialog.
     pub(crate) role_form: Option<RoleForm>,
+    /// The values asked for before a Run whose statement holds parameters.
+    pub(crate) parameter_prompt: Option<parameters::ParameterPrompt>,
+    /// What each parameter was last given, offered again the next time its
+    /// name is asked for. Never written to disk: a value can be anything.
+    pub(crate) parameter_values: HashMap<String, String>,
+    /// The prompt's values on their way into the Run it hands them to.
+    pub(crate) parameters_given: Option<Vec<(String, String)>>,
     /// The Show Grants dialog.
     pub(crate) grants_view: Option<GrantsView>,
     pub(crate) last_grants_request: u64,
@@ -720,6 +728,9 @@ impl Workspace {
             filter_picker: None,
             last_filter_request: 0,
             role_form: None,
+            parameter_prompt: None,
+            parameter_values: HashMap::new(),
+            parameters_given: None,
             grants_view: None,
             last_grants_request: 0,
             opacity_input,
@@ -3157,6 +3168,7 @@ impl Render for Workspace {
                             ("filter-picker", self.render_filter_picker(window, cx)),
                             ("show-grants", self.render_show_grants(window, cx)),
                             ("role-form", self.render_role_form(cx)),
+                            ("parameters", self.render_parameter_prompt(cx)),
                             ("apply-review", self.render_apply_review(cx)),
                             ("import-rows", self.render_import_rows(window, cx)),
                             ("delete", self.render_delete_confirmation(cx)),

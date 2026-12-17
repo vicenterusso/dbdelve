@@ -7171,6 +7171,7 @@ fn a_batch_moving_on_leaves_an_earlier_result_in_json(cx: &mut TestAppContext) {
                 }],
                 awaiting: true,
                 spare: Vec::new(),
+                parameters: Vec::new(),
             });
             tab.results = crate::result_grid::new_grid(window, cx);
         });
@@ -7575,6 +7576,7 @@ fn mongo_json_results_restore_only_fetched_data(cx: &mut TestAppContext) {
                 }],
                 awaiting: false,
                 spare: Vec::new(),
+                parameters: Vec::new(),
             });
             let ObjectBody::Relation { query, results, .. } = &mut profile.session.objects[0].body
             else {
@@ -35150,6 +35152,7 @@ fn idle_disconnect_waits_for_unfinished_work(cx: &mut TestAppContext) {
             showing: 0,
             awaiting,
             spare: Vec::new(),
+            parameters: Vec::new(),
         };
         held_open_by(
             &workspace,
@@ -37329,6 +37332,53 @@ fn each_key_tree_tab_keeps_its_own_scroll(cx: &mut TestAppContext) {
         assert_eq!(first_scroll.offset().y, gpui::px(-200.0));
         assert_eq!(second_scroll.offset().y, gpui::px(-50.0));
 
+        quit(workspace, cx);
+    });
+}
+
+/// A statement holding a `:name` is not sent until its value is asked for,
+/// and the value goes into what is sent, never into the buffer.
+#[gpui::test]
+fn a_parameter_is_asked_for_and_sent_without_touching_the_buffer(cx: &mut TestAppContext) {
+    store::tests::with_home(|| {
+        let (workspace, cx) = launch_on_sqlite_holding(cx, BIRDS);
+        cx.executor().allow_parking();
+        let typed = "select name from birds where id = :id";
+        cx.update(|window, cx| {
+            let editor = workspace
+                .read(cx)
+                .profile()
+                .and_then(|profile| profile.session.active_query_tab())
+                .expect("a connected profile opens on a query tab")
+                .editor
+                .clone();
+            editor.update(cx, |input, cx| input.set_value(typed, window, cx));
+        });
+        cx.dispatch_action(crate::actions::RunQuery);
+        settle(cx);
+        settle(cx);
+        assert_eq!(front_dialog(&workspace, cx), Some("parameters"));
+        query_tab(&workspace, cx, |tab, _, _| {
+            assert!(tab.last_query.is_none(), "nothing is sent before Run");
+        });
+
+        cx.simulate_input("2");
+        settle(cx);
+        let value = workspace.read_with(cx, |workspace, cx| {
+            let prompt = workspace.parameter_prompt.as_ref().unwrap();
+            prompt.fields[0].1.read(cx).value().to_string()
+        });
+        assert_eq!(value, "2", "the field took the keystroke");
+
+        press(cx, "enter");
+        settle(cx);
+        assert_eq!(front_dialog(&workspace, cx), None);
+        assert_eq!(buffer(&workspace, cx), typed);
+        query_tab(&workspace, cx, |tab, _, _| {
+            assert!(matches!(tab.query, QueryState::Complete { .. }));
+            assert_eq!(tab.last_query.as_deref(), Some("select name from birds where id = 2"));
+        });
+        assert!(editor_has_keyboard(&workspace, cx));
         quit(workspace, cx);
     });
 }

@@ -6511,6 +6511,80 @@ fn layout_free(tokens: impl IntoIterator<Item = Token>) -> Vec<Token> {
         .collect()
 }
 
+/// The distinct names of the `:name` and `${name}` parameters `sql` holds, in
+/// the order each first appears. Empty on an engine that is not SQL.
+pub(crate) fn parameter_names(engine: Engine, sql: &str) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for (_, name) in parameters(engine, sql) {
+        if !names.iter().any(|seen| seen == name) {
+            names.push(name.to_string());
+        }
+    }
+    names
+}
+
+/// `sql` with each parameter given a value replaced by that value, exactly as
+/// it was typed: the user quotes a string themselves, as in DataGrip. One left
+/// empty, or not given, stays as written, so a `:name` the server reads itself
+/// can still be sent.
+pub(crate) fn with_parameters(engine: Engine, sql: &str, values: &[(String, String)]) -> String {
+    let mut out = String::with_capacity(sql.len());
+    let mut copied = 0;
+    for (range, name) in parameters(engine, sql) {
+        let Some((_, value)) = values
+            .iter()
+            .find(|(given, value)| given == name && !value.is_empty())
+        else {
+            continue;
+        };
+        out.push_str(&sql[copied..range.start]);
+        out.push_str(value);
+        copied = range.end;
+    }
+    out.push_str(&sql[copied..]);
+    out
+}
+
+/// Each parameter in `sql`, where it sits and its name. Only at the start of a
+/// token the engine's own tokenizer reads, so never inside a string, a quoted
+/// name, a comment or a dollar-quoted body; a `::` cast, a `:=` and the `:` of
+/// a slice (`a[1:n]`) are read by what is either side of the colon.
+fn parameters(engine: Engine, sql: &str) -> Vec<(Range<usize>, &str)> {
+    let Some(dialect) = dialect(engine) else {
+        return Vec::new();
+    };
+    let (tokens, _) = located_prefix(dialect.as_ref(), sql);
+    tokens
+        .into_iter()
+        .filter_map(|(_, range)| parameter_at(sql, range.start))
+        .collect()
+}
+
+fn parameter_at(sql: &str, at: usize) -> Option<(Range<usize>, &str)> {
+    let rest = sql.get(at..)?;
+    let name = |text: &str| {
+        let len = text
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(text.len());
+        let leads = text.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_');
+        leads.then_some(len)
+    };
+    if let Some(after) = rest.strip_prefix(':') {
+        let before = sql[..at].chars().next_back();
+        let follows = |c: char| c.is_alphanumeric() || matches!(c, '_' | ']' | ')' | ':');
+        if before.is_some_and(follows) {
+            return None;
+        }
+        let len = name(after)?;
+        return Some((at..at + 1 + len, &after[..len]));
+    }
+    let after = rest.strip_prefix("${")?;
+    let len = name(after)?;
+    after[len..]
+        .starts_with('}')
+        .then(|| (at..at + 3 + len, &after[..len]))
+}
+
 /// The tokens of `sql` with the byte range each covers. `None` when `sql` does
 /// not tokenize.
 fn located_tokens(dialect: &dyn Dialect, sql: &str) -> Option<Vec<(Token, Range<usize>)>> {
@@ -13325,5 +13399,40 @@ mod tests {
         let counted = startup_statements(Engine::SqlServer, Mode::Full, &[], "SELECT 1;\nGO 2")
             .expect_err("a counted GO repeats its batch");
         assert!(counted.starts_with("The startup script"), "{counted}");
+    }
+
+    #[test]
+    fn a_parameter_is_read_only_where_the_engine_reads_code() {
+        let pg = Engine::Postgres;
+        assert_eq!(
+            parameter_names(pg, "SELECT :id, ${name}, :id::int FROM t WHERE x = :_b2"),
+            ["id", "name", "_b2"]
+        );
+        for sql in [
+            "SELECT ':id', \":id\", $$ :id $$, $tag$ ${id} $tag$",
+            "-- :id\n/* ${id} */ SELECT 1",
+            "SELECT x::int, a[1:n], a[lo:hi], f(x):y, t.a:b",
+            "SELECT :1, ${1}, ${a, $ {a}",
+        ] {
+            assert!(parameter_names(pg, sql).is_empty(), "{sql}");
+        }
+        for sql in ["SET @a := 1", "SELECT 'O\\'Brien :x' # :y"] {
+            assert!(parameter_names(Engine::MySql, sql).is_empty(), "{sql}");
+        }
+        assert!(parameter_names(Engine::MongoDb, "db.t.find({a: :id})").is_empty());
+    }
+
+    #[test]
+    fn a_parameter_is_replaced_as_typed_and_an_empty_one_stays_as_written() {
+        let values = [
+            ("id".to_string(), "42".to_string()),
+            ("name".to_string(), "'wren'".to_string()),
+            ("other".to_string(), String::new()),
+        ];
+        let sql = "SELECT :id, ${name}, ':id', :id::int, :other, :unset";
+        assert_eq!(
+            with_parameters(Engine::Postgres, sql, &values),
+            "SELECT 42, 'wren', ':id', 42::int, :other, :unset"
+        );
     }
 }

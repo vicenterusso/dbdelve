@@ -3828,6 +3828,10 @@ pub(crate) struct Queue<G = Entity<TableState<ResultGrid>>> {
     /// is the same count they reach anyway; take a window into
     /// `execute_unchecked` if one ever needs to be built later than this.
     pub(crate) spare: Vec<G>,
+    /// The values the parameter prompt gave the selection, put into each
+    /// statement as it is sent (`sql::with_parameters`), so every range above
+    /// still points into the buffer as typed. Empty when it held none.
+    pub(crate) parameters: Vec<(String, String)>,
 }
 
 /// A statement of a queue running at once with others, as it was issued: to
@@ -5854,6 +5858,7 @@ mod tests {
             showing: 0,
             awaiting: true,
             spare: Vec::new(),
+            parameters: Vec::new(),
         };
         let engine = Engine::Generic;
         let insert = "INSERT INTO t VALUES (1)";
@@ -6525,6 +6530,7 @@ mod tests {
             showing: 1,
             awaiting: false,
             spare: vec![100, 101],
+            parameters: Vec::new(),
         };
 
         // The batch at 0 finishes last of the three and answers with three
@@ -6585,6 +6591,7 @@ mod tests {
             showing: 1,
             awaiting: false,
             spare: vec![13],
+            parameters: Vec::new(),
         };
         // A batch's later sets carry none: the batch's are on its first.
         queue.land_sets(1, 0, vec![QueryResult::default()]);
@@ -6706,6 +6713,7 @@ mod tests {
             showing,
             awaiting: false,
             spare: Vec::new(),
+            parameters: Vec::new(),
         }
     }
 
@@ -6794,6 +6802,7 @@ mod tests {
             showing: 0,
             awaiting: false,
             spare: Vec::<usize>::new(),
+            parameters: Vec::new(),
         };
         let running = QueryState::Running {
             started: std::time::Instant::now(),
