@@ -37376,7 +37376,10 @@ fn a_parameter_is_asked_for_and_sent_without_touching_the_buffer(cx: &mut TestAp
         assert_eq!(buffer(&workspace, cx), typed);
         query_tab(&workspace, cx, |tab, _, _| {
             assert!(matches!(tab.query, QueryState::Complete { .. }));
-            assert_eq!(tab.last_query.as_deref(), Some("select name from birds where id = 2"));
+            assert_eq!(
+                tab.last_query.as_deref(),
+                Some("select name from birds where id = 2")
+            );
         });
         assert!(editor_has_keyboard(&workspace, cx));
         quit(workspace, cx);
