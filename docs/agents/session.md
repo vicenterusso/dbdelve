@@ -577,6 +577,25 @@ The shape a change to the main pane has to fit (`session.rs`, with the
   fails raises a Stop/Continue decision (`Session::queue_failure`) rather
   than deciding for the user, while a Cancel ends the queue without asking,
   because a cancel was already the decision.
+- **A Run over `:name` or `${name}` parameters asks for their values first**
+  (`src/workspace/parameters.rs`, `sql::parameter_names`,
+  `sql::with_parameters`), on SQL engines only. This is a path where DBDelve
+  writes SQL at the user's request, so it follows hard rule 1's "where the
+  user can read it before it runs": the buffer is never touched, and the
+  prompt shows what will be sent, whole, updating as values are typed. A
+  value goes in verbatim, as DataGrip does (the user quotes a string), and
+  one left empty leaves its placeholder as written, so a `:name` the server
+  reads itself (Snowflake Scripting) can still be sent. Detection takes only
+  a `:` or `${` the engine's own sqlparser tokenizer starts a token with, so
+  strings, quoted names, comments and dollar-quoted bodies never hold one,
+  and a `:` after a word character, `]`, `)` or `:` is not one (`::` casts,
+  `:=`, slices). Statement boundaries are found on the buffer as typed and
+  each statement is substituted as it is sent (`Queue::parameters`), so every
+  offset still points into the buffer; the substituted text is what
+  `runs_at_once`, `classify` and the gate read, since a value is part of the
+  statement. Values are remembered per name for the app's lifetime, in
+  memory only. ponytail: an error position the server reports past a
+  substituted value is off by the difference in length.
 - **A queue of plain reads runs at once, each on a connection of its own**
   (`session::runs_at_once`, `Workspace::run_at_once`). Plain is
   `sql::plain_read`: every statement a query `classify` reads as a read, so no

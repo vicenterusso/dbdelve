@@ -399,6 +399,8 @@ impl Workspace {
     }
 
     pub(crate) fn run_query(&mut self, _: &RunQuery, window: &mut Window, cx: &mut Context<Self>) {
+        // Taken first, so values meant for this run never reach a later one.
+        let parameters = self.parameters_given.take();
         if self.import_covers() {
             return;
         }
@@ -437,6 +439,10 @@ impl Workspace {
         if self.held_for_edits(tab, AfterEdits::Run, cx) {
             return;
         }
+        if parameters.is_none() && self.ask_for_parameters(tab, &editor, window, cx) {
+            return;
+        }
+        let parameters = parameters.unwrap_or_default();
         // Here and not where each statement goes out, which a queue does once
         // per statement: someone reading its messages stays on them while the
         // rest arrive.
@@ -473,8 +479,15 @@ impl Workspace {
             let reads_at_once = reads.len() > 1
                 && self.profile().is_some_and(|profile| {
                     !profile.session.is_bound(tab) && profile.in_turn().is_none() && {
-                        let texts: Vec<&str> =
-                            reads.iter().map(|range| &text[range.clone()]).collect();
+                        // As they will be sent: a value is part of what has to
+                        // be a plain read.
+                        let texts: Vec<String> = reads
+                            .iter()
+                            .map(|range| {
+                                sql::with_parameters(engine, &text[range.clone()], &parameters)
+                            })
+                            .collect();
+                        let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
                         session::runs_at_once(engine, profile.mode, &texts)
                     }
                 });
@@ -483,7 +496,7 @@ impl Workspace {
                     self.refuse_run(tab, message, cx);
                     return;
                 }
-                self.run_at_once(tab, text, reads, window, cx);
+                self.run_at_once(tab, text, reads, &parameters, window, cx);
                 return;
             }
             if statements.len() > 1 {
@@ -494,7 +507,7 @@ impl Workspace {
                     self.refuse_run(tab, message, cx);
                     return;
                 }
-                self.run_statements(tab, text, statements, window, cx);
+                self.run_statements(tab, text, statements, &parameters, window, cx);
                 return;
             }
         }
@@ -509,6 +522,7 @@ impl Workspace {
                 return;
             }
         };
+        let sql = sql::with_parameters(self.engine(), &sql, &parameters);
 
         // One statement is its own result, so it replaces whatever queue the
         // tab was showing rather than appending to it. On SQL Server the
@@ -531,6 +545,7 @@ impl Workspace {
                     showing: 0,
                     awaiting: true,
                     spare,
+                    parameters: Vec::new(),
                 });
                 // With the old queue goes the claim on the snapshots it was
                 // restored from, or the prune would keep files this tab will
@@ -574,6 +589,7 @@ impl Workspace {
         tab: Tab,
         text: String,
         statements: Vec<Range<usize>>,
+        parameters: &[(String, String)],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -584,15 +600,16 @@ impl Workspace {
             return;
         };
         let engine = profile.config.engine();
-        let texts: Vec<&str> = statements
+        let texts: Vec<String> = statements
             .iter()
-            .map(|range| &text[range.clone()])
+            .map(|range| sql::with_parameters(engine, &text[range.clone()], parameters))
             .collect();
+        let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
         if !profile.session.is_bound(tab) && session::runs_at_once(engine, profile.mode, &texts) {
             match profile.in_turn() {
                 Some(why) => profile.session.notice = Some(why.into()),
                 None => {
-                    self.run_at_once(tab, text, statements, window, cx);
+                    self.run_at_once(tab, text, statements, parameters, window, cx);
                     return;
                 }
             }
@@ -617,8 +634,9 @@ impl Workspace {
             spare: (0..spares)
                 .map(|_| crate::result_grid::new_grid(window, cx))
                 .collect(),
+            parameters: parameters.to_vec(),
         };
-        let sql = text[first.clone()].to_string();
+        let sql = sql::with_parameters(engine, &text[first.clone()], parameters);
         if let Some(query) = self
             .profile_mut()
             .and_then(|profile| profile.session.query_tab_mut(id))
@@ -644,6 +662,7 @@ impl Workspace {
         tab: Tab,
         text: String,
         statements: Vec<Range<usize>>,
+        parameters: &[(String, String)],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -658,7 +677,7 @@ impl Workspace {
         let done = statements
             .iter()
             .map(|range| Finished {
-                sql: text[range.clone()].to_string(),
+                sql: sql::with_parameters(engine, &text[range.clone()], parameters),
                 start: range.start,
                 state: QueryState::Idle,
                 grid: crate::result_grid::new_grid(window, cx),
@@ -681,6 +700,7 @@ impl Workspace {
             showing: 0,
             awaiting: false,
             spare,
+            parameters: parameters.to_vec(),
         });
         query.query = QueryState::Running {
             started: std::time::Instant::now(),
@@ -1069,6 +1089,7 @@ impl Workspace {
         let Tab::Query(id) = tab else {
             return;
         };
+        let engine = self.engine();
         let Some(query) = self
             .profile_mut()
             .and_then(|profile| profile.session.query_tab_mut(id))
@@ -1082,7 +1103,7 @@ impl Workspace {
             return;
         }
         let range = queue.remaining.remove(0);
-        let sql = queue.sql[range.clone()].to_string();
+        let sql = sql::with_parameters(engine, &queue.sql[range.clone()], &queue.parameters);
         queue.awaiting = true;
         // Follow the statement going out only for someone already on the
         // newest result; a reader parked on an earlier one is left there.

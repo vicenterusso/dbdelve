@@ -1581,6 +1581,8 @@ impl Workspace {
             // keyboard through and whose buttons act through their own handlers.
             // The role form's Tab reaches its buttons (`step_role_form`).
             Some("import-rows" | "schema-export" | "filter-picker" | "role-form") | None => 0,
+            // Its fields run it on `enter`, and Tab moves through them.
+            Some("parameters") => 0,
             Some("show-grants") => 1,
             // Commit is not offered over a failed transaction.
             Some("end-transaction") => match self
@@ -1772,6 +1774,8 @@ impl Workspace {
             ("show-grants", _) => _ = self.close_grants_view(cx),
             ("role-form", 0) => self.submit_role_form(window, cx),
             ("role-form", _) => _ = self.close_role_form(cx),
+            ("parameters", 0) => self.run_with_parameters(window, cx),
+            ("parameters", _) => _ = self.close_parameter_prompt(cx),
             ("show-ddl", _) => self.copy_shown_ddl(cx),
             _ => {}
         }

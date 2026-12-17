@@ -3002,6 +3002,7 @@ impl Workspace {
             done,
             awaiting: false,
             spare: Vec::new(),
+            parameters: Vec::new(),
         });
     }
 

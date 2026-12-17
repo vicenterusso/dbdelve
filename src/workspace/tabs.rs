@@ -1225,6 +1225,9 @@ impl Workspace {
         if self.close_role_form(cx) {
             return;
         }
+        if self.close_parameter_prompt(cx) {
+            return;
+        }
         if self.close_grants_view(cx) {
             return;
         }
