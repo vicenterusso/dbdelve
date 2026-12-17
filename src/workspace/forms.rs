@@ -3291,6 +3291,7 @@ impl Workspace {
         );
         let cancel_workspace = cx.entity().downgrade();
         let run_workspace = cancel_workspace.clone();
+        let copied = review.sql.clone();
 
         Some(
             div()
@@ -3340,6 +3341,28 @@ impl Workspace {
                                 .flex()
                                 .justify_end()
                                 .gap(px(layout::SPACE_SM))
+                                // The statements drawn above are coloured,
+                                // not selectable text, so this is how they
+                                // are taken somewhere else.
+                                .child(
+                                    button(
+                                        "copy-apply-review",
+                                        "Copy SQL",
+                                        Tone::Quiet,
+                                        Control::Standard,
+                                        t,
+                                    )
+                                    .debug_selector(|| "copy-apply-review".into())
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            crate::views::copy_to_clipboard(
+                                                gpui::ClipboardItem::new_string(copied.clone()),
+                                                cx,
+                                            )
+                                        },
+                                    ),
+                                )
+                                .child(div().flex_1())
                                 .child(
                                     self.choice(
                                         "apply-review",
