@@ -3340,12 +3340,14 @@ impl Workspace {
                                         t,
                                     )
                                     .debug_selector(|| "copy-apply-review".into())
-                                    .on_click(move |_, _, cx| {
-                                        crate::views::copy_to_clipboard(
-                                            gpui::ClipboardItem::new_string(copied.clone()),
-                                            cx,
-                                        )
-                                    }),
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            crate::views::copy_to_clipboard(
+                                                gpui::ClipboardItem::new_string(copied.clone()),
+                                                cx,
+                                            )
+                                        },
+                                    ),
                                 )
                                 .child(div().flex_1())
                                 .child(

@@ -27037,7 +27037,10 @@ fn the_edit_bar_opens_the_review_and_the_review_copies_its_statements(cx: &mut T
             session.apply_review.as_ref().unwrap().sql.clone()
         });
         assert!(sql.contains("UPDATE"), "{sql}");
-        assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()), Some(sql));
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|item| item.text()),
+            Some(sql)
+        );
         quit(workspace, cx);
     });
 }
