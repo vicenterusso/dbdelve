@@ -1995,9 +1995,11 @@ fn render_grid_find(
                 .text_color(inks.text_muted),
         )
         .child(
-            div().flex_1().min_w_0().overflow_hidden().child(
-                Input::new(&find.input).appearance(false).w_full().min_w_0(),
-            ),
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .child(Input::new(&find.input).appearance(false).w_full().min_w_0()),
         )
         .child(
             div()

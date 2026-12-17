@@ -2192,7 +2192,7 @@ impl ResultGrid {
             return;
         }
         let grid = &*self;
-        let texts = (0..grid.fetched_rows()).flat_map(|row| {
+        let texts = (0..grid.fetched_rows()).flat_map(move |row| {
             grid.view
                 .iter()
                 .map(move |&col| ((row, col), grid.searched_text(row, col)))
