@@ -74,7 +74,7 @@ use crate::{
     sql::Mode,
     structure_grid::{Section, StructureGrid},
     tab_drag::{DragTab, TabStrip},
-    theme::{ConnectionColor, Theme, fonts, layout, theme},
+    theme::{ConnectionColor, Theme, fonts, layout, popup_theme, theme},
     ui::{
         Code, Control, Tone, button, choice_button, chord_hint, code_highlights, compact_count,
         group_thousands, icon_button, icon_label_button, key_hint, keycap_text, kind_color,
@@ -123,6 +123,17 @@ pub struct RowPanel {
     /// whenever the panel is folded or off screen, so reopening it scrolls
     /// again.
     pub revealed: std::cell::RefCell<Option<(String, usize, usize)>>,
+}
+
+/// Find in Results: the field over a grid, whose matches the grid keeps
+/// ([`ResultGrid::find`]). One for the window, on the grid it was opened over.
+pub struct GridFind {
+    pub grid: Entity<TableState<ResultGrid>>,
+    pub input: Entity<InputState>,
+    /// Whether the last frame drew the field, cleared before each one and set
+    /// where it is drawn: one its grid no longer shows is put away.
+    pub drawn: Cell<bool>,
+    pub _changes: gpui::Subscription,
 }
 
 /// One row's inputs, rebuilt whenever the grid or the row they were made for
@@ -178,6 +189,7 @@ pub fn render_main_content(
     editor_font_size: f32,
     zoom: (u32, u32, u32),
     row_panel: &RowPanel,
+    grid_find: Option<&GridFind>,
     plan_copied: bool,
     strip: &TabStrip,
     custom_limit: Option<&(LimitTarget, Entity<InputState>)>,
@@ -195,6 +207,7 @@ pub fn render_main_content(
             profile.draws_diagrams() && tab.database.is_none(),
             matches!(profile.state, ProfileState::Failed(_)),
             row_panel,
+            grid_find,
             profile
                 .session
                 .insert_form
@@ -210,6 +223,7 @@ pub fn render_main_content(
             profile,
             editor_font_size,
             row_panel,
+            grid_find,
             plan_copied,
             custom_limit,
             bottom_corners,
@@ -378,6 +392,7 @@ fn render_query_surface(
     profile: &Profile,
     editor_font_size: f32,
     row_panel: &RowPanel,
+    grid_find: Option<&GridFind>,
     plan_copied: bool,
     custom_limit: Option<&(LimitTarget, Entity<InputState>)>,
     bottom_corners: gpui::Corners<gpui::Pixels>,
@@ -434,6 +449,7 @@ fn render_query_surface(
             tab.row_panel_editing,
             &tab.row_panel_split,
             row_panel,
+            grid_find,
             profile
                 .session
                 .insert_form
@@ -1135,6 +1151,7 @@ fn render_object(
     draws_diagrams: bool,
     disconnected: bool,
     row_panel: &RowPanel,
+    grid_find: Option<&GridFind>,
     form: Option<&InsertForm>,
     import_invite: Option<String>,
     bottom_corners: gpui::Corners<gpui::Pixels>,
@@ -1252,6 +1269,7 @@ fn render_object(
             *row_panel_editing,
             row_panel_split,
             row_panel,
+            grid_find,
             form,
             import_invite,
             key_tree_enabled.then_some((tab_id, key_tree, key_tree_focus)),
@@ -1794,6 +1812,7 @@ fn render_results(
     editing: bool,
     split: &Entity<ResizableState>,
     row_panel: &RowPanel,
+    grid_find: Option<&GridFind>,
     form: Option<&InsertForm>,
     // The chord that pastes, when an empty table should say rows can be
     // brought in: one that takes imports, in a mode that writes them.
@@ -1862,6 +1881,7 @@ fn render_results(
                 editing,
                 split,
                 row_panel,
+                grid_find,
                 form,
                 import_invite,
                 key_tree,
@@ -2261,6 +2281,74 @@ fn render_json_results(
         .into_any_element()
 }
 
+/// Find in Results' field, over the grid's top right corner as a browser's
+/// find sits over its page.
+fn render_grid_find(
+    find: &GridFind,
+    results: &Entity<TableState<ResultGrid>>,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    find.drawn.set(true);
+    let (t, inks) = (*theme(cx), popup_theme(cx));
+    let text = find.input.read(cx).value().to_string();
+    let found = results.update(cx, |table, _| {
+        let grid = table.delegate_mut();
+        // A run replaces the delegate, and its matches with it.
+        if grid.found().is_none_or(|(query, ..)| query != text) {
+            grid.find(&text);
+        }
+        grid.found().map(|(_, current, total)| (current, total))
+    });
+    let count: SharedString = match found {
+        None => "".into(),
+        Some((_, 0)) => "No matches".into(),
+        Some((Some(current), total)) => format!("{} of {total}", current + 1).into(),
+        Some((None, total)) => format!("{total} found").into(),
+    };
+    div()
+        .key_context("GridFind")
+        .absolute()
+        .top(px(layout::SPACE_SM))
+        .right(px(layout::SPACE_LG))
+        .w(px(layout::chrome(GRID_FIND_WIDTH)))
+        .h(px(layout::chrome(layout::CONTROL_HEIGHT)))
+        .occlude()
+        .flex()
+        .items_center()
+        .gap(px(layout::SPACE_SM))
+        .px(px(layout::SPACE_MD))
+        .rounded(px(layout::RADIUS_PANEL))
+        .border_1()
+        .border_color(t.border)
+        .map(|card| crate::ui::frosted_card(card, t))
+        .on_action(cx.listener(Workspace::grid_find_next))
+        .on_action(cx.listener(Workspace::grid_find_previous))
+        .child(
+            icon(icon::SEARCH)
+                .flex_none()
+                .size(px(layout::chrome(layout::ICON_SIZE)))
+                .text_color(inks.text_muted),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .child(Input::new(&find.input).appearance(false).w_full().min_w_0()),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(layout::chrome(layout::TEXT_SM)))
+                .text_color(inks.text_muted)
+                .child(count),
+        )
+        .into_any_element()
+}
+
+/// Find in Results' field, at the width the diagram's find takes.
+const GRID_FIND_WIDTH: f32 = 300.0;
+
 #[allow(clippy::too_many_arguments)]
 fn render_result_body(
     engine: Engine,
@@ -2272,6 +2360,7 @@ fn render_result_body(
     editing: bool,
     split: &Entity<ResizableState>,
     row_panel: &RowPanel,
+    grid_find: Option<&GridFind>,
     form: Option<&InsertForm>,
     import_invite: Option<String>,
     key_tree: Option<(u64, &crate::key_tree::KeyTreeState, &gpui::FocusHandle)>,
@@ -2455,7 +2544,13 @@ fn render_result_body(
     // column sits in the same rhythm as its values. The library's table sets
     // no family of its own, so this is where the cells and their headings get
     // theirs.
+    // Only over a grid this frame mounts: one it does not is put away.
+    let mounts_grid = message.is_none() && key_tree.is_none();
+    let find_bar = grid_find
+        .filter(|find| mounts_grid && find.grid == *results)
+        .map(|find| render_grid_find(find, results, cx));
     let grid = div()
+        .relative()
         .size_full()
         .flex()
         .flex_col()
@@ -2519,6 +2614,7 @@ fn render_result_body(
                 .on_action(cx.listener(Workspace::follow_foreign_key))
                 .on_action(cx.listener(Workspace::open_reference))
                 .on_action(cx.listener(Workspace::show_references))
+                .on_action(cx.listener(Workspace::find_in_results))
                 // The library's medium row, held in proportion to the grid's text.
                 .child(
                     DataTable::new(results)
@@ -2540,6 +2636,7 @@ fn render_result_body(
                     }
                 })
         })
+        .children(find_bar)
         .into_any_element();
 
     let content = match message {

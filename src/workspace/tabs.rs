@@ -1108,6 +1108,9 @@ impl Workspace {
             cx.notify();
             return;
         }
+        if self.escape_grid_find(window, cx) {
+            return;
+        }
         // Ahead of the client import's report, which it is drawn over. Only
         // the question backs out. Once the copy has started the dialog
         // stays, and once it is done it is there to restart.
