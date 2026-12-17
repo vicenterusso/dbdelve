@@ -2221,7 +2221,6 @@ impl Render for Workspace {
             running.or_else(|| views::render_paging(profile, self.custom_limit.as_ref(), cx));
         let view_sorting = views::render_view_sorting(profile, cx);
         let edit_mode = views::render_edit_mode(profile, cx);
-        let apply_label = views::apply_label(views::view_edit_mode(profile));
         let transaction = (!on_query)
             .then(|| views::render_transaction(profile, cx))
             .flatten();
@@ -2483,15 +2482,13 @@ impl Render for Workspace {
                 insert,
             ))
         });
-        let apply_workspace = cx.entity().downgrade();
-        let discard_workspace = apply_workspace.clone();
-        let previous_workspace = apply_workspace.clone();
-        let next_workspace = apply_workspace.clone();
-        let copy_menu_workspace = apply_workspace.clone();
-        let format_workspace = apply_workspace.clone();
-        let refresh_workspace = apply_workspace.clone();
-        let ddl_workspace = apply_workspace.clone();
-        let insert_workspace = apply_workspace.clone();
+        let previous_workspace = cx.entity().downgrade();
+        let next_workspace = previous_workspace.clone();
+        let copy_menu_workspace = previous_workspace.clone();
+        let format_workspace = previous_workspace.clone();
+        let refresh_workspace = previous_workspace.clone();
+        let ddl_workspace = previous_workspace.clone();
+        let insert_workspace = previous_workspace.clone();
 
         // Chrome for content, not a fixture of the window: with no tab open
         // every field below is empty, and an empty bar is a background and a
@@ -2808,41 +2805,6 @@ impl Render for Workspace {
                                 .into_any_element()
                         })),
                 )
-                // Against the edge and never narrowed: a full bar takes its
-                // room from the status and the two sides above before it
-                // reaches the buttons that apply or drop the pending edits.
-                .children(has_pending.then(|| {
-                    div()
-                        .debug_selector(|| "status-pending".into())
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .gap(px(layout::SPACE_SM))
-                        .child(
-                            button("discard-edits", "Discard", Tone::Quiet, Control::Compact, t)
-                                .debug_selector(|| "discard-edits".into())
-                                .on_click(move |_, window, cx| {
-                                    _ = discard_workspace.update(cx, |workspace, cx| {
-                                        workspace.discard_edits(&DiscardEdits, window, cx);
-                                    });
-                                }),
-                        )
-                        .child(
-                            button(
-                                "apply-edits",
-                                apply_label,
-                                Tone::Primary,
-                                Control::Compact,
-                                t,
-                            )
-                            .debug_selector(|| "apply-edits".into())
-                            .on_click(move |_, window, cx| {
-                                _ = apply_workspace.update(cx, |workspace, cx| {
-                                    workspace.apply_edits(&ApplyEdits, window, cx);
-                                });
-                            }),
-                        )
-                }))
         });
 
         let results_status = (status_bar.is_some() || notice_line.is_some()).then(|| {

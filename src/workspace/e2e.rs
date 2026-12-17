@@ -26945,10 +26945,11 @@ fn drawn_whole(
         && !bounds(cx, "status-left").intersects(&item)
 }
 
-/// The pending edits' Discard and Apply edits are not what a narrow bar cuts:
-/// they are drawn whole at 700 px with the sidebar open and closed, beside the
-/// Edit menu and a notice too long for the bar. The notice is on a line of its
-/// own above the bar and wraps, so it is never cut either.
+/// The pending edits' Discard and Apply are not what a narrow window cuts:
+/// they are drawn whole at 700 px with the sidebar open and closed, on the
+/// edit bar over the grid, while the status bar holds the Edit menu and a
+/// notice too long for it. The notice is on a line of its own above the bar
+/// and wraps, so it is never cut either.
 #[gpui::test]
 fn the_staged_edit_buttons_are_drawn_whole_in_a_narrow_window(cx: &mut TestAppContext) {
     use crate::result_grid::NewValue;
@@ -26962,8 +26963,13 @@ fn the_staged_edit_buttons_are_drawn_whole_in_a_narrow_window(cx: &mut TestAppCo
             workspace.note("A notice long enough to fill the bar. ".repeat(8), cx)
         });
         resize_to(&workspace, cx, 1536., true);
-        let items = ["edit-mode", "discard-edits", "apply-edits"];
+        let items = ["edit-mode"];
         let wide = items.map(|item| {
+            cx.debug_bounds(item)
+                .unwrap_or_else(|| panic!("{item} is drawn"))
+        });
+        let buttons = ["discard-edits", "apply-edits"];
+        let wide_buttons = buttons.map(|item| {
             cx.debug_bounds(item)
                 .unwrap_or_else(|| panic!("{item} is drawn"))
         });
@@ -26992,6 +26998,18 @@ fn the_staged_edit_buttons_are_drawn_whole_in_a_narrow_window(cx: &mut TestAppCo
             for (item, wide) in items.into_iter().zip(wide) {
                 assert!(
                     drawn_whole(cx, item, wide),
+                    "{item} is cut off at 700px, sidebar hidden {hidden}"
+                );
+            }
+            let edit_bar = cx.debug_bounds("edit-bar").expect("the edit bar is drawn");
+            assert!(
+                edit_bar.bottom() <= bar.top(),
+                "the edit bar is over the grid, not on the status bar"
+            );
+            for (item, wide) in buttons.into_iter().zip(wide_buttons) {
+                let button = cx.debug_bounds(item).unwrap();
+                assert!(
+                    button.size == wide.size && button.intersect(&edit_bar) == button,
                     "{item} is cut off at 700px, sidebar hidden {hidden}"
                 );
             }

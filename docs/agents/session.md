@@ -802,7 +802,9 @@ The shape a change to the main pane has to fit (`session.rs`, with the
   rows live beside `pending` (`ResultGrid`'s added rows) and are never sorted
   or written into a `sort`; marks follow their rows through a sort. Deleting an
   added row removes it. The count is cells, added rows and marks together, and
-  it drives the Apply/Discard cluster and the status bar's `N pending changes`,
+  it drives the edit bar over the grid (`views::render_edit_bar`: the count,
+  Discard, and Apply, named `Preview & apply…` since it opens the review
+  first, or `Save row` in a Row view), the status bar's `N pending changes`,
   the palette, the switch refusals and the requery prompt. Apply opens one
   review titled `Apply draft`, whose text is `DELETE`s before `UPDATE`s before
   `INSERT`s (`sql::draft_batch`), gated as a whole and checked for key and table
