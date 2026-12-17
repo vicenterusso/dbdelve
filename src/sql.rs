@@ -7957,7 +7957,10 @@ mod tests {
             at("join"),
             "select * from company_modules cm\njoin companies c on c.id = cm.company_id"
         );
-        assert_eq!(at("ativo"), "select * from public.recesso_natalino where ativo = true");
+        assert_eq!(
+            at("ativo"),
+            "select * from public.recesso_natalino where ativo = true"
+        );
     }
 
     #[test]
