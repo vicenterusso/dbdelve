@@ -37380,20 +37380,20 @@ fn a_click_on_a_statements_mark_shows_that_statements_result(cx: &mut TestAppCon
                 tab.queue.as_ref().unwrap().showing
             })
         };
-        assert_eq!(showing(cx), 1, "the last statement's result is in front");
+        assert_eq!(showing(cx), 0, "the first statement's result is in front");
 
         let at = query_tab(&workspace, cx, |tab, _, cx| {
-            crate::views::run_marks(tab, cx)[0].at
+            crate::views::run_marks(tab, cx)[1].at
         });
         let end = cx
             .update(|_, cx| editor.read(cx).range_to_bounds(&(at..at)))
-            .expect("the first statement's line is laid out");
+            .expect("the second statement's line is laid out");
         cx.simulate_click(
             gpui::point(end.right() + gpui::px(40.), end.center().y),
             gpui::Modifiers::default(),
         );
         settle(cx);
-        assert_eq!(showing(cx), 0, "the click showed the first statement's");
+        assert_eq!(showing(cx), 1, "the click showed the second statement's");
         quit(workspace, cx);
     });
 }
