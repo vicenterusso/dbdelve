@@ -2802,6 +2802,73 @@ fn statements_in(sql: &str) -> Vec<Range<usize>> {
         .and_then(|_| parser.parse(sql, None))
         .map(|tree| collect_statements(&tree, sql))
         .unwrap_or_default()
+        .into_iter()
+        .flat_map(|statement| split_at_blank_lines(&mut parser, sql, statement))
+        .collect()
+}
+
+/// A statement cut at the blank lines where it is two the user forgot the
+/// `;` between: where the text since the last cut and the paragraph after the
+/// blank line each read as one whole statement, with nothing the grammar
+/// could not read. A statement that reads whole is never cut, whatever blank
+/// lines it holds, and neither is one where either side is a fragment: the
+/// head of `DELETE FROM t`, a blank line, `WHERE id = 1` reads whole, the tail
+/// does not, and sending the head alone deletes every row.
+///
+/// ponytail: the text since the last cut is parsed again at every blank line,
+/// quadratic in the blank lines of one unreadable statement; only one that
+/// does not read whole pays it.
+fn split_at_blank_lines(
+    parser: &mut Parser,
+    sql: &str,
+    statement: Range<usize>,
+) -> Vec<Range<usize>> {
+    let paragraphs = paragraphs(sql, statement.clone());
+    if paragraphs.len() < 2 || reads_as_one_statement(parser, &sql[statement.clone()]) {
+        return vec![statement];
+    }
+    let mut statements = Vec::new();
+    let mut start = statement.start;
+    for pair in paragraphs.windows(2) {
+        let (before, after) = (&pair[0], &pair[1]);
+        if reads_as_one_statement(parser, &sql[after.clone()])
+            && reads_as_one_statement(parser, &sql[start..before.end])
+        {
+            statements.push(start..before.end);
+            start = after.start;
+        }
+    }
+    statements.push(start..statement.end);
+    statements
+}
+
+/// `range` of `sql` cut at its blank lines, each piece trimmed.
+fn paragraphs(sql: &str, range: Range<usize>) -> Vec<Range<usize>> {
+    let mut paragraphs = Vec::new();
+    let mut start = range.start;
+    let mut line = range.start;
+    for text in sql[range.clone()].split_inclusive('\n') {
+        if text.trim().is_empty() {
+            paragraphs.extend(trim_range(sql, start..line));
+            start = line + text.len();
+        }
+        line += text.len();
+    }
+    paragraphs.extend(trim_range(sql, start..range.end));
+    paragraphs
+}
+
+fn reads_as_one_statement(parser: &mut Parser, text: &str) -> bool {
+    let Some(tree) = parser.parse(text, None) else {
+        return false;
+    };
+    let root = tree.root_node();
+    let mut cursor = root.walk();
+    let statements = root
+        .children(&mut cursor)
+        .filter(|node| STATEMENT_KINDS.contains(&node.kind()))
+        .count();
+    !root.has_error() && statements == 1
 }
 
 /// The bare words of T-SQL text, and where its `[bracketed]` names are: what is
@@ -7839,6 +7906,36 @@ mod tests {
                 sql.trim_end().ends_with(run),
                 "{sql:?} was truncated to {run:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_blank_line_ends_a_statement_only_between_two_whole_ones() {
+        assert_eq!(
+            texts(
+                "select * from a where document ilike '%7%'\n\n\
+                 select * from b cm\njoin c on c.id = cm.c_id\n\n\
+                 select * from d where ativo = true;"
+            ),
+            vec![
+                "select * from a where document ilike '%7%'",
+                "select * from b cm\njoin c on c.id = cm.c_id",
+                "select * from d where ativo = true",
+            ]
+        );
+        // Each of these is one statement, and the head of most of them reads
+        // whole: cut at the blank line, a fragment would run on its own.
+        for sql in [
+            "DELETE FROM t\n\nWHERE id = 1",
+            "UPDATE t SET a = 1\n\n-- only this row\nWHERE id = 1",
+            "SELECT a FROM t\n\nUNION\n\nSELECT a FROM u",
+            "SELECT a FROM t\n\nWHERE a = 1\n\nORDER BY a",
+            "INSERT INTO t (a)\n\nSELECT a FROM u",
+            "SELECT 'one\n\nSELECT two' FROM t",
+            "CREATE FUNCTION f() RETURNS int AS $$\n\
+             BEGIN\n\nRETURN 1;\n\nEND;\n$$ LANGUAGE plpgsql",
+        ] {
+            assert_eq!(texts(sql), vec![sql], "{sql:?}");
         }
     }
 

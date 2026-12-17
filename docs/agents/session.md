@@ -526,6 +526,16 @@ The shape a change to the main pane has to fit (`session.rs`, with the
   selection clears it, since the selection is what runs and shows itself. It
   observes the editor, which has no cursor event, and parses again only when
   the text changed.
+- **A blank line ends a statement only between two that each read whole.**
+  A statement the grammar could not read whole, like two the user left the
+  `;` out between, is cut at a blank line where the text since the last cut
+  and the paragraph after it each parse as one statement with no error
+  (`sql::split_at_blank_lines`). Both sides, because the head of
+  `DELETE FROM t`, a blank line, `WHERE id = 1` reads whole on its own and
+  sending it alone deletes every row. A statement that reads whole keeps
+  its blank lines, and what the grammar cannot read on either side keeps the
+  old boundary, the next `;`. Only boundaries move: what runs is still the
+  user's text as typed.
 - **A selection holding more than one statement runs each of them in turn, one
   chip per result set, unless every one is a plain read, when they run at
   once.** `sql::queued_statements` splits it and `Queue` on
