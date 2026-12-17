@@ -37376,11 +37376,15 @@ fn a_click_on_a_statements_mark_shows_that_statements_result(cx: &mut TestAppCon
         cx.dispatch_action(crate::actions::RunQuery);
         settle(cx);
         let showing = |cx: &mut VisualTestContext| {
-            query_tab(&workspace, cx, |tab, _, _| tab.queue.as_ref().unwrap().showing)
+            query_tab(&workspace, cx, |tab, _, _| {
+                tab.queue.as_ref().unwrap().showing
+            })
         };
         assert_eq!(showing(cx), 1, "the last statement's result is in front");
 
-        let at = query_tab(&workspace, cx, |tab, _, cx| crate::views::run_marks(tab, cx)[0].at);
+        let at = query_tab(&workspace, cx, |tab, _, cx| {
+            crate::views::run_marks(tab, cx)[0].at
+        });
         let end = cx
             .update(|_, cx| editor.read(cx).range_to_bounds(&(at..at)))
             .expect("the first statement's line is laid out");

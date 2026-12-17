@@ -606,7 +606,10 @@ fn run_marks_overlay(
                 .iter()
                 .filter_map(|mark| {
                     let end = state.range_to_bounds(&(mark.at..mark.at))?;
-                    let error = mark.error.as_ref().and_then(|error| state.range_to_bounds(error));
+                    let error = mark
+                        .error
+                        .as_ref()
+                        .and_then(|error| state.range_to_bounds(error));
                     Some((mark, end, error))
                 })
                 .collect();
@@ -656,13 +659,13 @@ fn run_marks_overlay(
                 }
             });
             window.on_mouse_event(move |event: &gpui::MouseDownEvent, phase, _, cx| {
-                if phase != gpui::DispatchPhase::Capture
-                    || event.button != gpui::MouseButton::Left
+                if phase != gpui::DispatchPhase::Capture || event.button != gpui::MouseButton::Left
                 {
                     return;
                 }
-                let Some(&(_, (tab, result))) =
-                    shown.iter().find(|(label, _)| label.contains(&event.position))
+                let Some(&(_, (tab, result))) = shown
+                    .iter()
+                    .find(|(label, _)| label.contains(&event.position))
                 else {
                     return;
                 };
