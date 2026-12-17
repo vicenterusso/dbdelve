@@ -27019,6 +27019,30 @@ fn the_staged_edit_buttons_are_drawn_whole_in_a_narrow_window(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn the_edit_bar_opens_the_review_and_the_review_copies_its_statements(cx: &mut TestAppContext) {
+    use crate::result_grid::NewValue;
+
+    store::tests::with_home(|| {
+        let (workspace, cx) = launch_on_sqlite_holding(cx, BIRDS);
+        let id = open_own_table(&workspace, cx, "birds");
+        let grid = relation_grid(&workspace, cx, id);
+        stage(&grid, cx, 0, 1, NewValue::Value("robin".into()));
+        grid.update(cx, |_, cx| cx.notify());
+        settle(cx);
+        click_selector(cx, "apply-edits");
+        assert_eq!(front_dialog(&workspace, cx), Some("apply-review"));
+        click_selector(cx, "copy-apply-review");
+        let sql = workspace.read_with(cx, |workspace, _| {
+            let session = &workspace.profile().unwrap().session;
+            session.apply_review.as_ref().unwrap().sql.clone()
+        });
+        assert!(sql.contains("UPDATE"), "{sql}");
+        assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()), Some(sql));
+        quit(workspace, cx);
+    });
+}
+
+#[gpui::test]
 fn a_cell_put_back_while_its_row_is_saving_stays_staged_after_the_save(cx: &mut TestAppContext) {
     use crate::result_grid::NewValue;
 
