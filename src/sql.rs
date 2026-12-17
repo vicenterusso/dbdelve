@@ -7940,6 +7940,30 @@ mod tests {
     }
 
     #[test]
+    fn a_buffer_of_reads_with_semicolons_left_out_runs_each_on_its_own() {
+        let sql = "SELECT * FROM public.companies c where oc = 175;\n\n\
+                   select * from public.company_modules where company_id = 209;\n\n\
+                   select * from public.companies where document ilike '%7036700900011%'\n\n\n\
+                   select * from company_modules cm\n\
+                   join companies c on c.id = cm.company_id\n\n\n\
+                   select * from public.recesso_natalino where ativo = true;";
+        let buffer = Buffer::for_engine(Engine::Postgres, sql);
+        let at = |text: &str| &sql[buffer.statement_at(sql.find(text).unwrap()).unwrap()];
+        assert_eq!(
+            at("document"),
+            "select * from public.companies where document ilike '%7036700900011%'"
+        );
+        assert_eq!(
+            at("join"),
+            "select * from company_modules cm\njoin companies c on c.id = cm.company_id"
+        );
+        assert_eq!(
+            at("ativo"),
+            "select * from public.recesso_natalino where ativo = true"
+        );
+    }
+
+    #[test]
     fn a_whole_buffer_selection_is_found_without_its_semicolon() {
         let sql = "select * from accounts;\n";
         let found = Buffer::for_engine(Engine::Postgres, sql).find(Engine::Postgres, sql, 0, sql);
