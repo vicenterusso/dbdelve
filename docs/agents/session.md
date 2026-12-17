@@ -943,8 +943,12 @@ The shape a change to the main pane has to fit (`session.rs`, with the
   of how long it has been open: that would redraw every second for as long as
   it stays open, the repeating-animation hazard in `AGENTS.md`.
 - **A statement that ran leaves its time after it** (`views::run_marks`): a
-  ✓ with the time and the rows, or a ✗, past the end of the line it ends on,
-  one per statement of a queue. Painted over the editor by a canvas that
+  ✓ with the time and the rows, or a ✗ with the error's first line, past
+  the end of the line it ends on, one per statement of a queue. Where the
+  error names a position, the word there is underlined (`error_span`, the
+  span the results pane's Go to line selects). A click on a mark shows that
+  statement's result (`show_queued_result`), taken in the capture phase so
+  the editor does not also move its cursor. Painted over the editor by a canvas that
   reads `range_to_bounds` as it paints, after the editor laid out the frame,
   and never typed into the buffer (an inline completion would be, Tab taking
   it into the user's SQL). A mark goes once the buffer no longer holds its

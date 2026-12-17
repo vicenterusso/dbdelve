@@ -4596,7 +4596,7 @@ pub(crate) fn error_in_buffer(tab: &QueryTab, cx: &App) -> Option<(Position, Ran
 /// `position` is a byte offset into `sql`, which ran from `start` in `buffer`.
 /// The span is the word there, or the one character when it is not in a word,
 /// and empty on whitespace or at the end of the statement.
-fn error_span(
+pub(crate) fn error_span(
     buffer: &str,
     start: usize,
     sql: &str,
