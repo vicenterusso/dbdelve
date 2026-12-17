@@ -529,6 +529,9 @@ The shape a change to the main pane has to fit (`session.rs`, with the
   its blank lines, and what the grammar cannot read on either side keeps the
   old boundary, the next `;`. Only boundaries move: what runs is still the
   user's text as typed.
+  Where a statement ends on no `;` and another follows, the editor paints a
+  faint `;` there (`sql::implied_ends`), so the cut shows; it is painted,
+  never typed into the buffer.
 - **A selection holding more than one statement runs each of them in turn, one
   chip per result set, unless every one is a plain read, when they run at
   once.** `sql::queued_statements` splits it and `Queue` on

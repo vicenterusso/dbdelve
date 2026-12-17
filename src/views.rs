@@ -275,15 +275,16 @@ fn render_editor_surface(
     banner: Option<AnyElement>,
     (run_bar, toolbar): (AnyElement, AnyElement),
     band: Option<crate::theme::color::Srgb>,
-    marks: Vec<RunMark>,
+    (marks, ends): (Vec<RunMark>, Vec<usize>),
     bottom: Option<AnyElement>,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let t = *theme(cx);
     let code = fonts(cx).editor.clone();
-    let overlay = (!marks.is_empty()).then(|| {
+    let overlay = (!marks.is_empty() || !ends.is_empty()).then(|| {
         let workspace = cx.entity().downgrade();
-        run_marks_overlay(editor, marks, code.clone(), font_size, t, workspace)
+        let painted = (marks, ends);
+        run_marks_overlay(editor, painted, code.clone(), font_size, t, workspace)
     });
 
     // The editor is the prompt, one tone behind its results -- and one step
@@ -465,7 +466,10 @@ fn render_query_surface(
             render_query_toolbar(&profile.session, profile.config.target(), cx),
         ),
         transaction_state(profile, tab).map(|state| state.color().swatch()),
-        run_marks(tab, cx),
+        (
+            run_marks(tab, cx),
+            tab.implied_ends(profile.config.engine(), cx),
+        ),
         bottom,
         cx,
     )
@@ -584,12 +588,16 @@ fn marks_in(buffer: &str, tab: u64, ran: Vec<(usize, usize, &str, &QueryState)>)
 /// that statement's result, taken before the editor sees it, which would
 /// otherwise move the cursor to the end of the line.
 ///
+/// A faint `;` is painted at each of `ends`, where a statement ends with
+/// none typed ([`crate::sql::implied_ends`]), so a blank line that split two
+/// statements shows that it did.
+///
 /// ponytail: the pointer stays the editor's I-beam over a mark. A hand needs a
 /// hitbox, which is laid out before the editor's layout is known; inserting
 /// one a frame late is the upgrade.
 fn run_marks_overlay(
     editor: &Entity<EditorState>,
-    marks: Vec<RunMark>,
+    (marks, ends): (Vec<RunMark>, Vec<usize>),
     family: SharedString,
     font_size: f32,
     t: Theme,
@@ -613,8 +621,34 @@ fn run_marks_overlay(
                     Some((mark, end, error))
                 })
                 .collect();
+            let semicolons: Vec<_> = ends
+                .iter()
+                .filter_map(|&end| state.range_to_bounds(&(end..end)))
+                .collect();
             let mut shown = Vec::new();
             window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
+                for end in semicolons {
+                    let run = gpui::TextRun {
+                        len: 1,
+                        font: gpui::font(family.clone()),
+                        color: Hsla::from(t.text_faint),
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    let semicolon =
+                        window
+                            .text_system()
+                            .shape_line(";".into(), px(font_size), &[run], None);
+                    _ = semicolon.paint(
+                        end.origin,
+                        end.size.height,
+                        gpui::TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    );
+                }
                 for (mark, end, error) in ends {
                     let color = Hsla::from(match mark.ok {
                         true => t.success,

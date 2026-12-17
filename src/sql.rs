@@ -136,6 +136,24 @@ impl Buffer {
     }
 }
 
+/// Where a statement in `sql` ends with no `;` of its own and another follows:
+/// the ends Run splits at all the same, as if the `;` were there, so the
+/// editor can show one there. Never after the last statement, which nothing
+/// has to be told apart from, and only in SQL: a MongoDB or Redis buffer has
+/// no `;` to leave out.
+pub fn implied_ends(engine: Engine, sql: &str) -> Vec<usize> {
+    if engine.syntax() != Syntax::Sql {
+        return Vec::new();
+    }
+    let buffer = Buffer::for_engine(engine, sql);
+    buffer
+        .statements()
+        .windows(2)
+        .map(|pair| pair[0].end)
+        .filter(|&end| !sql[end..].trim_start().starts_with(';'))
+        .collect()
+}
+
 /// What a selection of several statements runs as, one submission apiece:
 /// every unit in `sql`, or, with a non-empty `selection`, only the ones it
 /// touches -- a unit partly selected still counts.
@@ -7961,6 +7979,14 @@ mod tests {
             at("ativo"),
             "select * from public.recesso_natalino where ativo = true"
         );
+    }
+
+    #[test]
+    fn a_semicolon_is_implied_only_where_none_was_typed_and_another_follows() {
+        let sql = "select 1;\n\nselect 2\n\nselect 3";
+        let end = sql.find("\n\nselect 3").unwrap();
+        assert_eq!(implied_ends(Engine::Postgres, sql), [end]);
+        assert!(implied_ends(Engine::Redis, "GET a\nGET b").is_empty());
     }
 
     #[test]

@@ -3655,6 +3655,9 @@ pub(crate) struct QueryTab {
     /// position in the buffer. `None` when the buffer did not supply it, as
     /// for a grid edit's or a sort's.
     pub(crate) ran_from: Option<(usize, String)>,
+    /// [`sql::implied_ends`] for the text it was last read off, so a frame
+    /// that paints the same text again does not parse it again.
+    implied: std::cell::RefCell<Option<(gpui_component::input::Rope, Vec<usize>)>>,
     /// Whether this tab's snapshot has been looked for yet. Set on the first
     /// attempt whether or not one was found, so a tab reached a second time
     /// cannot read the disk again and put stale rows over live ones.
@@ -4414,6 +4417,7 @@ impl QueryTab {
             last_query: None,
             sent_from: None,
             ran_from: None,
+            implied: Default::default(),
             hydrated: false,
             plan: None,
             // A restored queue is rebuilt in `hydrate_tab`, which has the
@@ -4435,6 +4439,19 @@ impl QueryTab {
             row_panel_split: cx.new(|_| ResizableState::default()),
             binding: None,
         }
+    }
+
+    /// Where the buffer's statements end on a `;` nobody typed
+    /// ([`sql::implied_ends`]), read again only when the text has changed.
+    pub(crate) fn implied_ends(&self, engine: Engine, cx: &App) -> Vec<usize> {
+        let text = self.editor.read(cx).text().clone();
+        let mut implied = self.implied.borrow_mut();
+        if let Some((_, ends)) = implied.as_ref().filter(|(read, _)| *read == text) {
+            return ends.clone();
+        }
+        let ends = sql::implied_ends(engine, &text.to_string());
+        *implied = Some((text, ends.clone()));
+        ends
     }
 
     /// Whether [`Self::dirty`] moved, read again off the editor.
