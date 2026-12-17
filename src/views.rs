@@ -1687,11 +1687,18 @@ fn render_edit_bar(
             })),
         )
         .child(
-            icon_label_button("apply-edits", icon::CHECK, apply, Tone::Primary, Control::Compact, t)
-                .debug_selector(|| "apply-edits".into())
-                .on_click(cx.listener(|workspace, _, window, cx| {
-                    workspace.apply_edits(&crate::actions::ApplyEdits, window, cx);
-                })),
+            icon_label_button(
+                "apply-edits",
+                icon::CHECK,
+                apply,
+                Tone::Primary,
+                Control::Compact,
+                t,
+            )
+            .debug_selector(|| "apply-edits".into())
+            .on_click(cx.listener(|workspace, _, window, cx| {
+                workspace.apply_edits(&crate::actions::ApplyEdits, window, cx);
+            })),
         )
         .into_any_element()
 }
