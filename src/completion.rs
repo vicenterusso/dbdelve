@@ -41,7 +41,9 @@ use crate::{
     },
     fuzzy::{Fuzzy, Query},
     mql::{self, Completing},
-    redis_cmd, session::CatalogState, sql,
+    redis_cmd,
+    session::CatalogState,
+    sql,
 };
 
 /// What is known about one relation's columns.
@@ -1142,21 +1144,23 @@ impl DefinitionProvider for RelationLinks {
 /// Opens the relation a [`RelationLinks`] link names, as the explorer opens
 /// one, on `profile`.
 pub fn show_relation(profile: String, workspace: WeakEntity<Workspace>) -> ShowDocumentHandler {
-    Rc::new(move |params: &ShowDocumentParams, window: &mut Window, cx: &mut App| {
-        let Some((schema, name)) = relation_of(&params.uri) else {
-            return false;
-        };
-        let (profile, workspace) = (profile.clone(), workspace.clone());
-        // The editor is mid-update here, and opening a tab reads it.
-        window.defer(cx, move |window, cx| {
-            workspace
-                .update(cx, |workspace, cx| {
-                    workspace.open_relation_named(&profile, &schema, &name, window, cx)
-                })
-                .ok();
-        });
-        true
-    })
+    Rc::new(
+        move |params: &ShowDocumentParams, window: &mut Window, cx: &mut App| {
+            let Some((schema, name)) = relation_of(&params.uri) else {
+                return false;
+            };
+            let (profile, workspace) = (profile.clone(), workspace.clone());
+            // The editor is mid-update here, and opening a tab reads it.
+            window.defer(cx, move |window, cx| {
+                workspace
+                    .update(cx, |workspace, cx| {
+                        workspace.open_relation_named(&profile, &schema, &name, window, cx)
+                    })
+                    .ok();
+            });
+            true
+        },
+    )
 }
 
 /// The scheme and path a [`RelationLinks`] link starts with. Names are hex so
@@ -3039,8 +3043,7 @@ mod tests {
 
     #[test]
     fn a_relation_link_carries_any_name_back_whole() {
-        let uri = relation_uri("my schema", "a/b.c\"d")
-            .expect("a link is a valid URI");
+        let uri = relation_uri("my schema", "a/b.c\"d").expect("a link is a valid URI");
         assert_eq!(
             relation_of(&uri),
             Some(("my schema".to_string(), "a/b.c\"d".to_string()))
