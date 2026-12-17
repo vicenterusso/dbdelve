@@ -31,23 +31,23 @@ use crate::{
         ConfirmDialog, CopyCell, CopyDiagnostics, CopyPlan, CopyResults, CopyRow, CopyRows,
         CopySelection, CycleMode, DeleteRow, DiagramFindNext, DiagramFindPick, DiagramFindPrevious,
         DiagramFocusDown, DiagramFocusLeft, DiagramFocusRight, DiagramFocusUp, DiscardEdits,
-        Disconnect, EditCell, ExpandAllSchemas, ExplainQuery, FindInDiagram, FocusSidebar,
-        FollowForeignKey, FormatQuery, FuzzyOpen, GoToColumn, Hide, HideColumn, HideOthers,
-        ImportConnections, ImportRows, ImportRowsFromClipboard, Minimize, MoveTabLeft,
-        MoveTabRight, NewConnection, NewProject, NewQuery, NewRow, NextDialogButton, NextEdit,
-        NextPage, NextProfile, NextResult, NextTab, OpenDiagramStructure, OpenDiagramTable,
-        OpenLogsFolder, OpenSettings, OpenSidebarItem, OpenSqlFiles, PaletteHistoryFilter,
-        PaletteHistorySort, PaletteNext, PaletteNextScope, PalettePrevious, PalettePreviousScope,
-        PaletteRowActions, PaletteScopeLeft, PaletteScopeRight, PreviousDialogButton, PreviousEdit,
-        PreviousPage, PreviousProfile, PreviousResult, PreviousTab, Quit, RefreshConnection,
-        RefreshRelation, ResetConfirmations, ResetEditorZoom, RollbackTransaction, RunQuery,
-        SaveQuery, SaveQueryAs, SearchEverything, SelectDatabase, SelectTheme, SetDefault,
-        SetEmpty, SetMode, SetNull, ShowAll, ShowAllColumns, ShowEditor, ShowMessages,
-        ShowReferences, SortActiveColumn, SubmitConnection, SwitchConnection, TickDialogBox,
-        ToggleAutoCommit, ToggleComment, ToggleJsonResults, ToggleNextJoin, TogglePinColumn,
-        ToggleResults, ToggleResultsFocus, ToggleRowEdit, ToggleRowPanel, ToggleSidebar,
-        ToggleStructure, UsersListFirst, UsersListLast, UsersListNext, UsersListPrevious,
-        ZoomEditorIn, ZoomEditorOut,
+        Disconnect, EditCell, ExpandAllSchemas, ExplainQuery, FindInDiagram, FindInResults,
+        FocusSidebar, FollowForeignKey, FormatQuery, FuzzyOpen, GoToColumn, GridFindNext,
+        GridFindPrevious, Hide, HideColumn, HideOthers, ImportConnections, ImportRows,
+        ImportRowsFromClipboard, Minimize, MoveTabLeft, MoveTabRight, NewConnection, NewProject,
+        NewQuery, NewRow, NextDialogButton, NextEdit, NextPage, NextProfile, NextResult, NextTab,
+        OpenDiagramStructure, OpenDiagramTable, OpenLogsFolder, OpenSettings, OpenSidebarItem,
+        OpenSqlFiles, PaletteHistoryFilter, PaletteHistorySort, PaletteNext, PaletteNextScope,
+        PalettePrevious, PalettePreviousScope, PaletteRowActions, PaletteScopeLeft,
+        PaletteScopeRight, PreviousDialogButton, PreviousEdit, PreviousPage, PreviousProfile,
+        PreviousResult, PreviousTab, Quit, RefreshConnection, RefreshRelation, ResetConfirmations,
+        ResetEditorZoom, RollbackTransaction, RunQuery, SaveQuery, SaveQueryAs, SearchEverything,
+        SelectDatabase, SelectTheme, SetDefault, SetEmpty, SetMode, SetNull, ShowAll,
+        ShowAllColumns, ShowEditor, ShowMessages, ShowReferences, SortActiveColumn,
+        SubmitConnection, SwitchConnection, TickDialogBox, ToggleAutoCommit, ToggleComment,
+        ToggleJsonResults, ToggleNextJoin, TogglePinColumn, ToggleResults, ToggleResultsFocus,
+        ToggleRowEdit, ToggleRowPanel, ToggleSidebar, ToggleStructure, UsersListFirst,
+        UsersListLast, UsersListNext, UsersListPrevious, ZoomEditorIn, ZoomEditorOut,
     },
     db::ExplainMode,
     export::FixedCopy,
@@ -64,9 +64,10 @@ pub(crate) struct KeybindingSpec {
     /// `None` means global. Scoped bindings can still share a focus path --
     /// see [`contexts_overlap`].
     pub(crate) context: Option<&'static str>,
-    /// More than one only for `zoom_editor_in`, which ships both the shifted
-    /// and unshifted key so `+` reads the same on every layout. An override
-    /// replaces the whole list with a single chord.
+    /// More than one where an action ships two keys: `zoom_editor_in` both
+    /// the shifted and unshifted key so `+` reads the same on every layout,
+    /// a find's steps both `enter` and the editor's `secondary-g`. An
+    /// override replaces the whole list with a single chord.
     pub(crate) defaults: &'static [&'static str],
     /// Platform-specific actions stay out of the keymap and Settings on other
     /// platforms.
@@ -307,6 +308,12 @@ registry! {
     ("toggle_pin_column", "Pin or Unpin Column", Some("DataTable"), [], TogglePinColumn),
     ("show_all_columns", "Show All Columns", Some("DataTable"), [], ShowAllColumns),
     ("sort_active_column", "Sort by Column", Some("DataTable"), [], SortActiveColumn),
+    // The grid's own, as the query editor's search is the field's: neither
+    // reaches the other's focus path.
+    ("find_in_results", "Find in Results", Some("DataTable"), ["secondary-f"], FindInResults),
+    // Against the field, as the diagram's find is (AGENTS.md, "GPUI hazards").
+    ("grid_find_next", "Find in Results: Next Match", Some("GridFind > Input"), ["enter", "secondary-g"], GridFindNext),
+    ("grid_find_previous", "Find in Results: Previous Match", Some("GridFind > Input"), ["shift-enter", "secondary-shift-g"], GridFindPrevious),
     ("follow_foreign_key", "Follow Foreign Key", None, [], FollowForeignKey),
     ("show_references", "Show References", Some("DataTable"), [], ShowReferences),
     ("delete_row", "Delete Row", None, [], DeleteRow),

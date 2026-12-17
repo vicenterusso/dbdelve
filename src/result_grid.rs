@@ -609,6 +609,22 @@ pub struct ResultGrid {
     /// `context_menu` is handed the delegate alone -- the table is mid-update
     /// there, so its handle cannot be read back out of the entity.
     focus: Option<FocusHandle>,
+    /// What Find in Results matched, painted on every visible cell.
+    found: Option<Found>,
+}
+
+/// The cells a find in the grid matched ([`ResultGrid::find`]).
+struct Found {
+    query: String,
+    /// `rows_id`, `replaced`, the fetched row count and the drawn columns when
+    /// the cells were matched: a sort, a stream's new rows or a hidden column
+    /// leaves them naming other cells, and they are matched again.
+    against: (u64, u64, usize, Vec<usize>),
+    /// `(row, column)`, the column an index into `columns`, in reading order:
+    /// by row, then left to right as drawn.
+    cells: Vec<(usize, usize)>,
+    /// Which of `cells` the ring was last sent to.
+    current: Option<usize>,
 }
 
 /// What a pending edit will write. Both keywords are their own states,
@@ -830,6 +846,7 @@ impl ResultGrid {
             takes_imports: false,
             row_deletes: RowDeletes::Not,
             focus: None,
+            found: None,
         };
         grid.refit();
         grid
@@ -2159,6 +2176,109 @@ impl ResultGrid {
                 unparsed => (clip(cell).into(), unparsed.is_some()),
             },
         )
+    }
+
+    /// Match every fetched cell of a drawn column whose text holds `query`,
+    /// ignoring case, for the cells to paint and [`step_found`] to step
+    /// through. An empty query matches nothing and puts the matches away.
+    ///
+    /// ponytail: the rows in memory, as fetched, and no statement: a row past
+    /// the row limit or the page is never found (the filter bar asks the
+    /// server), and a staged edit is searched as the value it replaces. One
+    /// pass over the result per query, never per frame.
+    pub(crate) fn find(&mut self, query: &str) {
+        if query.is_empty() {
+            self.found = None;
+            return;
+        }
+        let grid = &*self;
+        let texts = (0..grid.fetched_rows()).flat_map(|row| {
+            grid.view
+                .iter()
+                .map(move |&col| ((row, col), grid.searched_text(row, col)))
+        });
+        let cells = matching_cells(texts, query);
+        self.found = Some(Found {
+            query: query.to_string(),
+            against: (
+                self.rows_id,
+                self.replaced,
+                self.fetched_rows(),
+                self.view.clone(),
+            ),
+            cells,
+            current: None,
+        });
+    }
+
+    /// The text a find reads in a cell: the value as fetched, or the form a
+    /// parsed binary column draws it in, which is what the user sees there.
+    fn searched_text(&self, row: usize, col: usize) -> Option<Cow<'_, str>> {
+        match self.parsed_as(col) {
+            Some(_) => self
+                .shown(row, col)
+                .map(|shown| Cow::Owned(shown.to_string())),
+            None => self.cell(row, col).map(Cow::Borrowed),
+        }
+    }
+
+    /// Match the find's query again where the rows or the drawn columns moved
+    /// under its matches.
+    fn refind(&mut self) {
+        let Some(found) = &self.found else {
+            return;
+        };
+        let (rows_id, replaced, rows, view) = &found.against;
+        if (*rows_id, *replaced, *rows) != (self.rows_id, self.replaced, self.fetched_rows())
+            || *view != self.view
+        {
+            let query = found.query.clone();
+            self.find(&query);
+        }
+    }
+
+    /// The find's query, the match the ring was last sent to, and how many
+    /// cells matched.
+    pub(crate) fn found(&mut self) -> Option<(&str, Option<usize>, usize)> {
+        self.refind();
+        self.found
+            .as_ref()
+            .map(|found| (found.query.as_str(), found.current, found.cells.len()))
+    }
+
+    /// Whether the find matched a cell, and whether it is the match the ring
+    /// was last sent to. Asked by every visible cell on every frame, so a
+    /// search by row rather than a scan.
+    fn found_at(&mut self, row: usize, col: usize) -> Option<bool> {
+        self.refind();
+        let found = self.found.as_ref()?;
+        let start = found.cells.partition_point(|&(at, _)| at < row);
+        found.cells[start..]
+            .iter()
+            .take_while(|&&(at, _)| at == row)
+            .position(|&(_, at)| at == col)
+            .map(|offset| found.current == Some(start + offset))
+    }
+
+    /// The match after the ring, or before it, wrapping, now the current one.
+    /// `here` takes a match under the ring itself, as typing does.
+    fn next_found(&mut self, forward: bool, here: bool) -> Option<(usize, usize)> {
+        self.refind();
+        let found = self.found.as_ref()?;
+        let mut position = vec![usize::MAX; self.columns.len()];
+        for (at, &col) in self.view.iter().enumerate() {
+            position[col] = at;
+        }
+        let keys: Vec<(usize, usize)> = found
+            .cells
+            .iter()
+            .map(|&(row, col)| (row, position[col]))
+            .collect();
+        let from = self.active.map(|(row, col)| (row, position[col]));
+        let next = next_key(&keys, from, forward, here)?;
+        let found = self.found.as_mut()?;
+        found.current = Some(next);
+        Some(found.cells[next])
     }
 
     /// A binary cell as its column's parsed form draws it, decoded no further
@@ -4791,6 +4911,64 @@ pub(crate) fn step_pending(
     scroll_to_drawn_col(table, col, cx);
 }
 
+/// Send the ring to a find's next match, or its previous one, and bring it
+/// into view, leaving the keyboard in the find field. `here` takes a match
+/// under the ring itself.
+pub(crate) fn step_found(
+    table: &mut TableState<ResultGrid>,
+    forward: bool,
+    here: bool,
+    cx: &mut Context<TableState<ResultGrid>>,
+) {
+    let Some((row, col)) = table.delegate_mut().next_found(forward, here) else {
+        cx.notify();
+        return;
+    };
+    table.delegate_mut().set_active(row, col);
+    table.set_selected_row(row, cx);
+    scroll_to_drawn_col(table, col, cx);
+}
+
+/// The cells whose text holds `query`, ignoring case, in the order given. A
+/// NULL holds no text, and an empty query matches nothing.
+pub(crate) fn matching_cells<S: AsRef<str>>(
+    cells: impl IntoIterator<Item = ((usize, usize), Option<S>)>,
+    query: &str,
+) -> Vec<(usize, usize)> {
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let query = query.to_lowercase();
+    cells
+        .into_iter()
+        .filter(|(_, text)| {
+            text.as_ref()
+                .is_some_and(|text| text.as_ref().to_lowercase().contains(&query))
+        })
+        .map(|(cell, _)| cell)
+        .collect()
+}
+
+/// The index of the first of the sorted `keys` past `from`, or the last before
+/// it going back, wrapping at either end. `here` takes one equal to `from`.
+fn next_key<K: Ord + Copy>(
+    keys: &[K],
+    from: Option<K>,
+    forward: bool,
+    here: bool,
+) -> Option<usize> {
+    let last = keys.len().checked_sub(1)?;
+    let Some(from) = from else {
+        return Some(if forward { 0 } else { last });
+    };
+    // Those before `from`, and `from` itself when it is to be passed.
+    let before = keys.partition_point(|&key| key < from || (key == from && forward != here));
+    Some(match forward {
+        true => before % keys.len(),
+        false => before.checked_sub(1).unwrap_or(last),
+    })
+}
+
 /// Puts the ring back on `row`, keeping its column, and tells the library, as
 /// `step_pending` does. For a send that was refused or stopped by the mode,
 /// whose row is still dirty: the user's own move off it has already happened.
@@ -5745,6 +5923,12 @@ impl ResultGrid {
             )
         };
         let numeric = self.is_numeric_column(col_ix);
+        // A hue no other wash in the grid has, over them all: the match the
+        // ring was sent to stronger than the rest.
+        let found = self.found_at(row_ix, col_ix).map(|current| match current {
+            true => palette.syntax_keyword.alpha(0.5),
+            false => palette.syntax_keyword.alpha(0.22),
+        });
         let base = div()
             .id(("cell", row_ix * self.columns.len() + col_ix))
             .relative()
@@ -5769,6 +5953,9 @@ impl ResultGrid {
                         .size_full()
                         .bg(palette.selection),
                 )
+            })
+            .when_some(found, |cell, wash| {
+                cell.child(div().absolute().top_0().left_0().size_full().bg(wash))
             })
             .flex()
             .items_center()
@@ -11586,5 +11773,55 @@ mod tests {
         )
         .with_engine(db::Engine::Sqlite);
         assert_eq!(names(&table), ["_id"]);
+    }
+
+    #[test]
+    fn a_find_matches_cells_by_their_text_ignoring_case() {
+        let cells = [
+            ((0, 0), Some("Apple")),
+            ((0, 1), None),
+            ((1, 0), Some("kiwi")),
+            ((1, 1), Some("PINEAPPLE")),
+        ];
+        assert_eq!(matching_cells(cells, "apple"), [(0, 0), (1, 1)]);
+        assert!(
+            matching_cells(cells, "null").is_empty(),
+            "a NULL holds no text"
+        );
+        assert!(matching_cells(cells, "").is_empty());
+    }
+
+    #[test]
+    fn a_find_steps_through_its_matches_in_reading_order_and_wraps() {
+        let mut grid = ResultGrid::new(
+            QueryResult {
+                columns: ["a", "b"].map(column).to_vec(),
+                rows: rows(vec![
+                    vec![Some("apple".into()), Some("kiwi".into())],
+                    vec![Some("plum".into()), Some("pineapple".into())],
+                ]),
+                ..QueryResult::default()
+            },
+            Mode::ReadWrite,
+        );
+        grid.find("APPLE");
+        assert_eq!(grid.found(), Some(("APPLE", None, 2)));
+        grid.set_active(0, 0);
+        assert_eq!(
+            grid.next_found(true, true),
+            Some((0, 0)),
+            "typing takes the match under the ring"
+        );
+        assert_eq!(grid.next_found(true, false), Some((1, 1)));
+        grid.set_active(1, 1);
+        assert_eq!(grid.next_found(true, false), Some((0, 0)), "and wraps");
+        grid.set_active(0, 0);
+        assert_eq!(grid.next_found(false, false), Some((1, 1)));
+        grid.hide_column(1);
+        assert_eq!(
+            grid.found(),
+            Some(("APPLE", None, 1)),
+            "a hidden column is matched again, without its cells"
+        );
     }
 }

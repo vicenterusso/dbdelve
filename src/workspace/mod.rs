@@ -21,6 +21,7 @@ mod filters;
 mod folders;
 mod forms;
 mod grant_edits;
+mod grid_find;
 mod grants_dialog;
 mod import_dialog;
 mod import_rows;
@@ -412,6 +413,7 @@ pub(crate) struct Workspace {
     pub(crate) reference_popup: Option<ReferencePopup>,
     pub(crate) reference_checks: u64,
     pub(crate) row_panel: views::RowPanel,
+    pub(crate) grid_find: Option<views::GridFind>,
     /// Whether the plan pane's copy button was just used, so it can show a
     /// tick the way `row_panel.copied` does. One flag rather than a keyed
     /// slot: only one plan pane is ever on screen at a time.
@@ -688,6 +690,7 @@ impl Workspace {
                 typing: None,
                 revealed: Default::default(),
             },
+            grid_find: None,
             plan_copied: false,
             importing: false,
             pending_import: None,
@@ -1830,6 +1833,9 @@ impl Render for Workspace {
         }
         self.row_panel.on_screen.set(false);
         self.row_panel.searched.set(false);
+        if let Some(find) = &self.grid_find {
+            find.drawn.set(false);
+        }
         // The name field is the welcome surface's, and whatever replaces that
         // surface ends here, so this is the one place it is put away --
         // before the focus handoff below.
@@ -2873,6 +2879,7 @@ impl Render for Workspace {
                 self.editor_size(),
                 (self.chrome_zoom, self.editor_zoom, self.grid_zoom),
                 &self.row_panel,
+                self.grid_find.as_ref(),
                 self.plan_copied,
                 &self.tab_strip,
                 self.custom_limit.as_ref(),
@@ -2882,6 +2889,11 @@ impl Render for Workspace {
                 cx,
             )))
             .children(results_status);
+        if let Some(find) = &self.grid_find
+            && !find.drawn.get()
+        {
+            cx.defer_in(window, Self::drop_undrawn_grid_find);
+        }
         // Only now, with the frame built, is it known whether the panel's
         // field went away -- folded, closed, or emptied by a run -- and the
         // handoff above has already run, so it lands on the next frame.

@@ -353,6 +353,15 @@ The shape a change to the main pane has to fit (`session.rs`, with the
   Sidebar (`secondary-k e`) puts the keyboard in the explorer's tree, which
   the library draws with a handle of its own; `Workspace::explorer_focus`
   wraps it so `escape` and Toggle Sidebar can tell the keyboard is in there.
+- **Find in Results (`secondary-f` with a grid focused) runs no SQL.** It
+  matches the rows in memory, case-insensitively, against each fetched cell of
+  a drawn column (`ResultGrid::find`, once per query, matched again when a sort,
+  a stream or a hidden column moves the cells under it); a row past the limit
+  or the page is found with the filter bar, which asks the server. The field
+  (`Workspace::grid_find`, one per window) keeps the keyboard while `enter` and
+  `shift-enter` step the ring, so `enter` never opens a cell under it; `escape`
+  hands the keyboard to the grid, and a field its grid stops drawing is put
+  away with focus sent to the surface in front.
 - **The e2e harness (`src/workspace/e2e.rs`) has gotchas.** A test never
   waits on a statement that is still running: a running tab re-arms its clock
   and streaming timers, the test scheduler fires them at once, and

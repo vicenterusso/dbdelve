@@ -1134,6 +1134,54 @@ fn the_keyboard_moves_between_the_buffer_and_its_rows(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn secondary_f_finds_text_in_the_grid_and_escape_hands_the_keyboard_back(cx: &mut TestAppContext) {
+    store::tests::with_home(|| {
+        let (workspace, cx) = launch_on_sqlite(cx);
+        let sql = "select 'apple', 'kiwi' union all select 'plum', 'pineapple'";
+        cx.simulate_input(sql);
+        cx.simulate_keystrokes("secondary-enter");
+        settle(cx);
+        cx.simulate_keystrokes("secondary-k r");
+        settle(cx);
+        assert!(grid_has_keyboard(&workspace, cx));
+        let ring = |cx: &mut VisualTestContext| {
+            query_tab(&workspace, cx, |tab, _, cx| {
+                tab.results.read(cx).delegate().active()
+            })
+        };
+        let finding = |cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |workspace, _| workspace.grid_find.is_some())
+        };
+
+        cx.simulate_keystrokes("secondary-f");
+        settle(cx);
+        assert!(finding(cx), "the field opens");
+        assert!(!grid_has_keyboard(&workspace, cx), "and takes the keyboard");
+        cx.simulate_input("APPLE");
+        settle(cx);
+        assert_eq!(ring(cx), Some((0, 0)), "typing rings the first match");
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        assert_eq!(ring(cx), Some((1, 1)), "enter rings the next");
+        assert!(
+            !grid_has_keyboard(&workspace, cx),
+            "leaving the keyboard in the field"
+        );
+
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert!(!finding(cx), "escape closes the field");
+        assert!(
+            grid_has_keyboard(&workspace, cx),
+            "handing the grid the keyboard"
+        );
+        assert_eq!(ring(cx), Some((1, 1)), "on the match");
+
+        quit(workspace, cx);
+    });
+}
+
+#[gpui::test]
 fn the_sidebar_takes_the_keyboard_and_escape_hands_it_back(cx: &mut TestAppContext) {
     store::tests::with_home(|| {
         let (workspace, cx) = launch_on_sqlite_holding(cx, "create table birds (name text);");
