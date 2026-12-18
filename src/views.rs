@@ -2083,8 +2083,7 @@ fn render_results(
         }
         (_, switch) => (switch, None, None),
     };
-    let staged = (json.is_none() && map.is_none() && pending > 0)
-        .then_some((pending, holds_rows));
+    let staged = (json.is_none() && map.is_none() && pending > 0).then_some((pending, holds_rows));
     let pane = div().flex_1().min_h_0();
     let pane = match json {
         Some(json) => pane.track_focus(&session.view_focus).child(json),
