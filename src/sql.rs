@@ -14781,7 +14781,6 @@ mod tests {
             "SELECT 42, 'wren', ':id', 42::int, :other, :unset"
         );
     }
-    }
 
     #[test]
     fn a_function_the_engine_lists_stops_being_a_read() {
