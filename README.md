@@ -6,6 +6,37 @@ and smooth scrolling through large tables where other clients crash or
 introduce limits.
 
 
+## About this fork
+
+This is a fork of [ShayanAbbas1/dbdelve](https://github.com/ShayanAbbas1/dbdelve).
+It follows upstream and adds the features below, several of them borrowed
+from DataGrip. Builds come from the `fork-build.yml` workflow in GitHub
+Actions.
+
+**Editor**
+
+- The statement Run would send is framed in the buffer.
+- A statement ends at a blank line between two complete statements, and a
+  faint `;` shows where one ends without a semicolon.
+- A run bar over the buffer, with an open transaction kept in view.
+- Each statement shows its run time once it runs; a failure is named on its
+  mark, and clicking a mark shows that statement's result.
+- `:name` and `${name}` parameters: their values are asked for before a run.
+- Ctrl-click a table or view name in a query to open it.
+
+**Results grid**
+
+- Find text in the results with `secondary-f`, with next and previous.
+- Aggregates of the selected cells (count, sum, average, min, max) in the
+  status bar.
+- Pending edits get Discard and Apply buttons over the grid.
+- The statements in the apply review can be copied.
+
+**Tabs and connections**
+
+- An untitled query tab can be renamed.
+- A connection can have a custom color.
+
 ## Community
 
 Ideas and discussion on [Discord](https://discord.gg/7PegWzwqCm).
