@@ -14,6 +14,21 @@ inspectable, never spliced into anyone's buffer.
 DBDelve is built and why. Each area's detail lives in `docs/agents/`; the
 [Reference](#reference) list at the end says which file a task needs.
 
+## Build policy for this fork
+
+**Never compile anything on the development machine.** Even low-priority
+builds interfere with other work. This includes Cargo build, run, check,
+Clippy, test and nextest, scripts that compile dependencies or plugins,
+local containers and self-hosted runners. This rule takes precedence over
+local build instructions inherited from upstream.
+
+Keep local checks lightweight, such as reviewing diffs, checking whitespace
+and parsing YAML. For any build or test that requires compilation before
+merging, work on a branch and open a PR against `vicenterusso/dbdelve:main`.
+Use GitHub-hosted Actions runners exclusively. Wait for the checks on the
+latest revision to pass before merging. If a check fails, fix it on the PR.
+If Actions is unavailable, report what remains unverified.
+
 ## Hard rules
 
 Violating one of these is a bug regardless of the benefit. If a task seems to
@@ -243,18 +258,13 @@ in the graph.
 
 ## Build, run and check
 
-```sh
-docker compose up -d
-cargo run
-```
+On PRs to `main`, the `fork-build` workflow runs formatting checks, Clippy
+and unit tests alongside a Linux release build with the ODBC bridge. For
+manual testing, download the `dbdelve-linux-x86_64` artifact from the PR
+and run the extracted binary with `DBDELVE_VARIANT=dev`. Leaving that
+variable unset uses the installed app's profiles and keychain passwords.
 
-Linux needs the system packages listed in `README.md` first. **Plain `cargo
-run` is the release variant**: with `DBDELVE_VARIANT` unset it reads and
-writes the installed app's profiles and keychain passwords. Run
-`DBDELVE_VARIANT=dev cargo run` to share the dev bundle's instead. For plugin
-work (the ODBC tile) run `dev/plugins.sh && DBDELVE_VARIANT=dev cargo run`: the
-script stages the bridge where `cargo run` discovers it. The
-development databases accept:
+The development databases accept:
 
 ```text
 postgresql://dbdelve:dbdelve@127.0.0.1:55432/dbdelve_dev
@@ -266,19 +276,10 @@ mongodb://dbdelve:dbdelve@127.0.0.1:57017/dbdelve_dev
 clickhouse://dbdelve:dbdelve@127.0.0.1:58123/dbdelve_dev?sslmode=disable
 ```
 
-What a change should pass locally:
-
-```sh
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test                      # unit tests; no database needed
-```
-
 The `live_` tests are `#[ignore]`d and read their connection settings from the
-environment. The `linux` job in `.github/workflows/ci.yml` is the recipe for
-running them: the values for the dev databases, and the exact test runs (CI
-uses nextest, `cargo test -- --include-ignored` runs the same tests), which
-split off the timing tests and the vendored renderer's tests.
+environment. For changes matching the paths in `.github/workflows/ci.yml`,
+the `linux` job supplies the database settings and runs them with nextest.
+It runs the timing tests and the vendored renderer's tests separately.
 
 `src/workspace/e2e.rs` launches the app headless and drives it through the
 real keymap and focus path, so a change to keyboard or focus behaviour adds a

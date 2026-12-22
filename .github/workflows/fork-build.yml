@@ -1,16 +1,16 @@
 name: fork-build
 
-# This fork's own build, run from the Actions tab or with
+# PRs build the proposed merge with main. To build a specific ref manually, use
 #   gh workflow run fork-build.yml -f ref=<branch>
-# It lives on the fork's main only, so no feature branch carries it into a PR
-# upstream: a dispatched run reads this file from main and checks out `ref`.
 #
-# Two jobs side by side. `check` is what a change should pass locally (fmt,
-# clippy, the unit tests), without the live database tests ci.yml runs.
+# `check` runs fmt, clippy and unit tests even on PRs outside ci.yml's paths.
 # `package` builds the Linux tarball, the same dev/package-linux.sh the
 # release runs, on 22.04 so the binary starts on older glibc too, and uploads
 # it as an artifact. Nothing is signed or published.
 on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
   workflow_dispatch:
     inputs:
       ref:
@@ -27,7 +27,7 @@ env:
   INSTA_FORCE_PASS: "0"
 
 concurrency:
-  group: fork-build-${{ inputs.ref }}
+  group: fork-build-${{ github.event_name }}-${{ github.event.pull_request.number || inputs.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -36,7 +36,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
       - name: fmt
         run: cargo fmt --check
@@ -51,6 +51,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: check
+          save-if: ${{ github.event_name == 'workflow_dispatch' }}
       # See ci.yml: the cache brings these back without their completion marker.
       - name: drop cached duckdb sources
         run: rm -rf target/duckdb-sources
@@ -67,7 +68,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
       - name: system packages
         run: |
@@ -79,6 +80,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: package
+          save-if: ${{ github.event_name == 'workflow_dispatch' }}
       - name: drop cached duckdb sources
         run: rm -rf target/duckdb-sources
       - name: package

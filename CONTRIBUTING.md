@@ -2,6 +2,11 @@
 
 Thanks for looking at this. Here's how to get set up and what to check before sending a PR.
 
+**In this fork, never compile on the development machine.** The build and
+test commands below describe the runner environment. For pre-merge builds,
+open a PR to this fork's `main` and use GitHub Actions as described in
+[the build policy](AGENTS.md#build-policy-for-this-fork).
+
 ## Before a big change
 
 Small fixes, obvious bugs, docs — just open a PR. For anything bigger (a new
@@ -175,9 +180,10 @@ another stack. CI never runs it. To get the default seed back:
 docker compose down -v && docker compose up -d --wait
 ```
 
-## Before opening a PR
+## PR checks
 
-CI runs these; run them locally first:
+GitHub Actions checks formatting, lints and tests on the PR.
+The Linux checks for code changes include database-backed tests.
 
 ```sh
 cargo fmt --check
@@ -185,9 +191,8 @@ cargo clippy --all-targets -- -D warnings
 cargo test -- --include-ignored   # needs the databases up, see above
 ```
 
-CI also lints and runs the unit tests on macOS and Windows, so keep the crate
-building on all three platforms — `cargo build` on the platform you have is
-usually enough to catch anything platform-specific.
+CI also lints and runs the unit tests on macOS and Windows for code changes.
+Check the results for the latest revision before merging.
 
 ## Code conventions
 
