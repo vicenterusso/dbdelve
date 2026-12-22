@@ -15,7 +15,9 @@ Actions.
 
 **Editor**
 
-- The statement Run would send is framed in the buffer.
+- Run frames the SQL it will send. On `BEGIN` it runs the transaction.
+  Inside the transaction it runs just the current statement or subquery.
+  Between statements it does nothing.
 - A statement ends at a blank line between two complete statements, and a
   faint `;` shows where one ends without a semicolon.
 - A run bar over the buffer, with an open transaction kept in view.

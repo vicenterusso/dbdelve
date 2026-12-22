@@ -3648,17 +3648,11 @@ impl FileBinding {
     }
 }
 
-/// What Run would send with the cursor and selection where they are, framed
-/// so the user sees it before pressing Run: the statement under the cursor,
-/// read by the same [`sql::Buffer::statement_at`] Run reads, so the frame can
-/// never name a statement other than the one that runs. A `UNION`'s inner
-/// `SELECT` frames the whole `UNION`, because that is what Run sends. `None`
-/// with a selection: Run sends the selection then, which already shows itself.
-pub(crate) fn run_span(buffer: &sql::Buffer, selection: Range<usize>) -> Option<Range<usize>> {
-    if !selection.is_empty() {
-        return None;
-    }
-    buffer.statement_at(selection.start)
+/// A selection already shows what runs unless Run expands it.
+pub(crate) fn run_span(buffer: &sql::RunBuffer, selection: Range<usize>) -> Option<Range<usize>> {
+    buffer
+        .target(selection.clone())
+        .filter(|range| *range != selection)
 }
 
 /// Keep `editor`'s frame on [`run_span`] as the cursor moves and the text
@@ -3670,7 +3664,7 @@ fn frame_run_span(editor: &Entity<EditorState>, engine: Engine, cx: &mut Context
     let mark = editor.update(cx, |editor, cx| {
         editor.create_range_decorations_collection(Vec::new(), cx)
     });
-    let mut parsed: Option<(Rope, sql::Buffer)> = None;
+    let mut parsed: Option<(Rope, sql::RunBuffer)> = None;
     let mut framed: Option<(Range<usize>, Hsla)> = None;
     cx.observe(editor, move |_, editor, cx| {
         let (text, selection) = {
@@ -3678,7 +3672,7 @@ fn frame_run_span(editor: &Entity<EditorState>, engine: Engine, cx: &mut Context
             (editor.text().clone(), editor.selected_range())
         };
         if parsed.as_ref().is_none_or(|(seen, _)| *seen != text) {
-            let buffer = sql::Buffer::for_engine(engine, &text.to_string());
+            let buffer = sql::RunBuffer::new(engine, &text.to_string());
             parsed = Some((text, buffer));
         }
         let color = Hsla::from(theme(cx).accent).opacity(0.7);
@@ -5803,9 +5797,146 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_the_opening_of_a_transaction_frames_the_whole_run() {
+        let sql = "SELECT 0;\nBEGIN;\n\n-- change one row\n\
+                   UPDATE companies\nSET document = NULL\nWHERE id = 298;\n\
+                   UPDATE companies SET document = 'a;b' WHERE id = 209;\nCOMMIT;\nSELECT 1;";
+        let buffer = sql::RunBuffer::new(Engine::Postgres, sql);
+        let framed = |at: &str| {
+            let cursor = sql.find(at).unwrap();
+            run_span(&buffer, cursor..cursor).map(|range| &sql[range])
+        };
+        let first = "UPDATE companies\nSET document = NULL\nWHERE id = 298";
+        assert_eq!(framed("UPDATE"), Some(first));
+        assert_eq!(framed("id = 298"), Some(first));
+        assert_eq!(
+            framed("a;b"),
+            Some("UPDATE companies SET document = 'a;b' WHERE id = 209")
+        );
+        assert_eq!(
+            framed("BEGIN"),
+            Some(&sql[sql.find("BEGIN").unwrap()..sql.find(";\nSELECT 1").unwrap()])
+        );
+        assert_eq!(framed("COMMIT"), Some("COMMIT"));
+    }
+
+    #[test]
+    fn a_transaction_keeps_an_unfinished_where_but_not_a_previous_savepoint() {
+        let sql = "BEGIN WORK; SAVEPOINT s; UPDATE t SET a = 1 WHERE ; COMMIT WORK;";
+        let buffer = sql::RunBuffer::new(Engine::Postgres, sql);
+        let cursor = sql.find("UPDATE").unwrap();
+        assert_eq!(
+            &sql[run_span(&buffer, cursor..cursor).unwrap()],
+            "UPDATE t SET a = 1 WHERE"
+        );
+    }
+
+    #[test]
+    fn an_open_transaction_does_not_make_a_header_comment_runnable() {
+        let sql = "BEGIN;\n-- next row\nUPDATE t SET a = 1;\n-- still editing\n";
+        let buffer = sql::RunBuffer::new(Engine::Postgres, sql);
+        let comment = sql.find("next").unwrap();
+        let update = sql.find("UPDATE").unwrap();
+        assert_eq!(run_span(&buffer, comment..comment), None);
+        assert_eq!(
+            &sql[run_span(&buffer, update..update).unwrap()],
+            "UPDATE t SET a = 1"
+        );
+        assert_eq!(&sql[run_span(&buffer, 0..0).unwrap()], "BEGIN");
+    }
+
+    #[test]
+    fn run_stops_at_the_terminator_even_inside_a_transaction() {
+        let sql = "-- header\nBEGIN;\nUPDATE t SET a = 1;\n\n-- gap\nROLLBACK;\n\nSELECT 2;";
+        let buffer = sql::RunBuffer::new(Engine::Postgres, sql);
+        let after = |text: &str| {
+            let cursor = sql.find(text).unwrap() + text.len();
+            run_span(&buffer, cursor..cursor).map(|range| &sql[range])
+        };
+        assert_eq!(after("header"), None);
+        assert_eq!(after("a = 1;"), Some("UPDATE t SET a = 1"));
+        assert_eq!(after("a = 1;\n"), None);
+        assert_eq!(after("gap"), None);
+        assert_eq!(after("ROLLBACK;"), Some("ROLLBACK"));
+        assert_eq!(after("ROLLBACK;\n"), None);
+        assert_eq!(after("SELECT 2;"), Some("SELECT 2"));
+    }
+
+    #[test]
+    fn run_distinguishes_a_transaction_from_a_conditional_block_after_go() {
+        let sql = "SELECT 1;\nGO\nBEGIN TRANSACTION; UPDATE [t] SET a = 1; COMMIT;\nGO\n\
+                   IF 1 = 0 BEGIN SELECT 2; SELECT 3; END";
+        let buffer = sql::RunBuffer::new(Engine::SqlServer, sql);
+        let update = sql.find("UPDATE").unwrap();
+        let inside_if = sql.find("SELECT 3").unwrap();
+        assert_eq!(
+            &sql[run_span(&buffer, update..update).unwrap()],
+            "UPDATE [t] SET a = 1"
+        );
+        assert_eq!(
+            &sql[run_span(&buffer, inside_if..inside_if).unwrap()],
+            "IF 1 = 0 BEGIN SELECT 2; SELECT 3; END"
+        );
+    }
+
+    #[test]
+    fn run_picks_the_innermost_query_with_its_own_clauses() {
+        let sql = "BEGIN;\nUPDATE t SET a = 1 WHERE id IN (\n \
+                   SELECT id FROM u WHERE b = (SELECT max(b) FROM u)\n);\nCOMMIT;\n\
+                   WITH x AS (SELECT 42) SELECT * FROM x;";
+        let buffer = sql::RunBuffer::new(Engine::Postgres, sql);
+        let framed = |at: &str| {
+            let cursor = sql.find(at).unwrap();
+            run_span(&buffer, cursor..cursor).map(|range| &sql[range])
+        };
+        assert_eq!(framed("max"), Some("SELECT max(b) FROM u"));
+        assert_eq!(
+            framed("SELECT id"),
+            Some("SELECT id FROM u WHERE b = (SELECT max(b) FROM u)")
+        );
+        assert_eq!(framed("42"), Some("SELECT 42"));
+        assert_eq!(
+            framed("FROM x"),
+            Some("WITH x AS (SELECT 42) SELECT * FROM x")
+        );
+    }
+
+    #[test]
+    fn a_parameter_in_a_subquery_never_selects_the_surrounding_write() {
+        let sql = "UPDATE t SET a = :a WHERE id IN (SELECT id FROM u WHERE b = :b);";
+        let buffer = sql::RunBuffer::new(Engine::Postgres, sql);
+        let cursor = sql.find("SELECT").unwrap();
+        assert_eq!(
+            &sql[run_span(&buffer, cursor..cursor).unwrap()],
+            "SELECT id FROM u WHERE b = :b"
+        );
+    }
+
+    #[test]
+    fn only_a_selection_crossing_statements_needs_a_larger_frame() {
+        let sql = "BEGIN;\nUPDATE t SET a = 1;\nUPDATE t SET b = 2 WHERE id = 3;\nCOMMIT;";
+        let buffer = sql::RunBuffer::new(Engine::Postgres, sql);
+        let start = sql.find("SET a").unwrap();
+        let end = sql.find("b =").unwrap();
+        assert_eq!(run_span(&buffer, start..start + 3), None);
+        let framed = run_span(&buffer, start..end).unwrap();
+        let queue = buffer.queue(Engine::Postgres, sql, framed.clone());
+        assert_eq!(
+            queue.into_iter().map(|r| &sql[r]).collect::<Vec<_>>(),
+            ["UPDATE t SET a = 1", "UPDATE t SET b = 2 WHERE id = 3"]
+        );
+        assert_eq!(
+            &sql[framed],
+            "UPDATE t SET a = 1;\nUPDATE t SET b = 2 WHERE id = 3"
+        );
+        assert_eq!(run_span(&buffer, 0..sql.len()), None);
+        assert_eq!(buffer.queue(Engine::Postgres, sql, 0..sql.len()).len(), 1);
+    }
+
+    #[test]
     fn the_run_frame_is_the_whole_statement_run_sends() {
         let sql = "SELECT a FROM t\nUNION\nSELECT a FROM u;\nSELECT 2";
-        let buffer = sql::Buffer::for_engine(Engine::Postgres, sql);
+        let buffer = sql::RunBuffer::new(Engine::Postgres, sql);
         let inner = sql.find("FROM u").unwrap();
         // The inner SELECT is not a statement of its own: Run sends the UNION.
         let framed = run_span(&buffer, inner..inner).unwrap();

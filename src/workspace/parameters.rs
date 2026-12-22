@@ -37,22 +37,11 @@ impl Workspace {
     pub(super) fn ask_for_parameters(
         &mut self,
         tab: Tab,
-        editor: &Entity<EditorState>,
+        sql: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let (text, selection) = {
-            let editor = editor.read(cx);
-            (editor.value().to_string(), editor.selected_range())
-        };
-        let sql = match selection.is_empty() {
-            false => text[selection].to_string(),
-            true => match self.sql_to_run(editor, cx) {
-                Some(Ok((_, sql))) => sql,
-                _ => return false,
-            },
-        };
-        let names = sql::parameter_names(self.engine(), &sql);
+        let names = sql::parameter_names(self.engine(), sql);
         let Some(profile) = self.profile().map(|profile| profile.id.clone()) else {
             return false;
         };
@@ -82,7 +71,7 @@ impl Workspace {
         self.parameter_prompt = Some(ParameterPrompt {
             profile,
             tab,
-            sql,
+            sql: sql.to_string(),
             fields,
         });
         // The dialog layer takes the keyboard on the frame that raises the

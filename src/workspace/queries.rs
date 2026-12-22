@@ -404,7 +404,6 @@ impl Workspace {
         if self.import_covers() {
             return;
         }
-        self.clear_notice();
         let Some(profile) = self.profile() else {
             return;
         };
@@ -422,6 +421,7 @@ impl Workspace {
                 cx.propagate();
                 return;
             }
+            self.clear_notice();
             self.refresh_relation(id, cx);
             return;
         }
@@ -434,12 +434,23 @@ impl Workspace {
         let Some(editor) = profile.session.editor(tab) else {
             return;
         };
+        let engine = self.engine();
+        let (text, selection) = {
+            let editor = editor.read(cx);
+            (editor.value().to_string(), editor.selected_range())
+        };
+        let runs = sql::RunBuffer::new(engine, &text);
+        let Some(target) = runs.target(selection.clone()) else {
+            // A gap has no Run target. Keep the last result and any edits.
+            return;
+        };
+        self.clear_notice();
         // Before the tab is touched: a Run over edits nobody applied replaces
         // them, and Cancel has to leave the tab as it was.
         if self.held_for_edits(tab, AfterEdits::Run, cx) {
             return;
         }
-        if parameters.is_none() && self.ask_for_parameters(tab, &editor, window, cx) {
+        if parameters.is_none() && self.ask_for_parameters(tab, &text[target.clone()], window, cx) {
             return;
         }
         let parameters = parameters.unwrap_or_default();
@@ -459,18 +470,13 @@ impl Workspace {
         // or the one under the cursor -- is sent the way it always was, which
         // is verbatim, so a selection's comments and spacing still reach the
         // server untouched.
-        let (text, selection) = {
-            let editor = editor.read(cx);
-            (editor.value().to_string(), editor.selected_range())
-        };
         if !selection.is_empty() {
-            let engine = self.engine();
-            let statements = sql::queued_statements(engine, &text, Some(selection.clone()));
+            let statements = runs.queue(engine, &text, target.clone());
             // SQL Server's unit is the batch, so `SELECT 1; SELECT 2` is one
             // submission whose sets arrive in turn. Plain reads go out a
             // statement apiece at once instead, as they do on every other
             // engine; any batch a split would change stays whole.
-            let reads = sql::split_reads(engine, &text, &statements, selection.clone());
+            let reads = sql::split_reads(engine, &text, &statements, target.clone());
             // Never a bound tab's: its statements share the session of its
             // database, and one at once would run on a fresh session, which
             // is not on the binding.
@@ -492,7 +498,7 @@ impl Workspace {
                     }
                 });
             if reads_at_once {
-                if let Err(message) = sql::batch_counts(engine, &text[selection]) {
+                if let Err(message) = sql::batch_counts(engine, &text[target]) {
                     self.refuse_run(tab, message, cx);
                     return;
                 }
@@ -503,7 +509,7 @@ impl Workspace {
                 // A `GO 5` repeats its batch, and running it once is not what
                 // the selection says. Refused by name here as it is for a
                 // single batch, rather than quietly dropped.
-                if let Err(message) = sql::batch_counts(engine, &text[selection]) {
+                if let Err(message) = sql::batch_counts(engine, &text[target]) {
                     self.refuse_run(tab, message, cx);
                     return;
                 }
@@ -512,7 +518,7 @@ impl Workspace {
             }
         }
 
-        let (start, sql) = match self.sql_to_run(&editor, cx) {
+        let (start, sql) = match runs.sql_to_run(engine, &text, selection) {
             Some(Ok(statement)) => statement,
             refused => {
                 let message = refused
@@ -1412,7 +1418,11 @@ impl Workspace {
             failure(self, &cannot, cx);
             return;
         }
-        let (start, sql) = match self.sql_to_run(&editor, cx) {
+        let editor = editor.read(cx);
+        let text = editor.value();
+        let selection = editor.selected_range();
+        let runs = sql::RunBuffer::new(engine, &text);
+        let (start, sql) = match runs.sql_to_run(engine, &text, selection) {
             Some(Ok(statement)) => statement,
             Some(Err(message)) => return failure(self, &message, cx),
             None => return failure(self, "There is no statement to explain.", cx),
@@ -4398,38 +4408,6 @@ impl Workspace {
             editor.set_selected_range(span, cx);
             editor.focus(window, cx);
         });
-    }
-
-    /// The statement to run and where it begins in the buffer.
-    pub(crate) fn sql_to_run(
-        &self,
-        editor: &Entity<EditorState>,
-        cx: &App,
-    ) -> Option<Result<(usize, String), String>> {
-        let engine = self.engine();
-        let editor = editor.read(cx);
-        let sql = editor.value();
-        let selection = editor.selected_range();
-
-        if !selection.is_empty() {
-            let selected = &sql[selection.clone()];
-            return match sql::one_batch(engine, selected) {
-                Ok(batch) if batch.trim().is_empty() => None,
-                // Past the empty case, `one_batch` hands back a slice of the
-                // selection, so the two pointers say where in it the batch sits.
-                Ok(batch) => Some(Ok((
-                    selection.start + (batch.as_ptr() as usize - selected.as_ptr() as usize),
-                    batch.to_string(),
-                ))),
-                Err(message) => Some(Err(message)),
-            };
-        }
-
-        let range = Buffer::for_engine(engine, &sql).statement_at(editor.cursor())?;
-        Some(
-            sql::batch_repeats(engine, &sql, range.end)
-                .map(|()| (range.start, sql[range].to_string())),
-        )
     }
 }
 

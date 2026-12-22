@@ -44,6 +44,9 @@ use crate::import_rows::Value;
 use crate::result_grid::{NewValue, PendingRow};
 
 mod agent;
+mod run;
+
+pub(crate) use run::RunBuffer;
 
 #[cfg(test)]
 pub(crate) use agent::agent_gate;
@@ -119,7 +122,7 @@ impl Buffer {
             .or_else(|| self.statements.iter().find(|range| is_it(range)).cloned())
     }
 
-    /// The statement to run for a cursor at `offset`.
+    /// The nearest top-level statement, for completion, formatting and lookup.
     ///
     /// Inside a statement, that statement. In whitespace or a comment between
     /// two statements, the preceding one — you just finished typing it. Before
@@ -2599,8 +2602,8 @@ fn splice(sql: &str, tree: &Tree, range: Range<usize>, clause: &str) -> String {
 /// to the server returns an empty response the user cannot explain.
 const STATEMENT_KINDS: [&str; 3] = ["statement", "block", "transaction"];
 
-fn collect_statements(tree: &Tree, sql: &str) -> Vec<Range<usize>> {
-    let root = tree.root_node();
+fn collect_statements(root: Node, sql: &str) -> Vec<Range<usize>> {
+    let transaction = root.kind() == "transaction";
     let mut cursor = root.walk();
     let mut statements: Vec<Range<usize>> = Vec::new();
     // Whether a `;` has closed the statement before this node. Read off the
@@ -2654,7 +2657,18 @@ fn collect_statements(tree: &Tree, sql: &str) -> Vec<Range<usize>> {
             continue;
         }
 
-        if !STATEMENT_KINDS.contains(&node.kind()) {
+        if transaction && node.kind() == "keyword_transaction" {
+            if let Some(last) = statements.last_mut() {
+                last.end = node.end_byte();
+            }
+            continue;
+        }
+        let bracket = transaction
+            && matches!(
+                node.kind(),
+                "keyword_begin" | "keyword_commit" | "keyword_rollback"
+            );
+        if !bracket && !STATEMENT_KINDS.contains(&node.kind()) {
             continue;
         }
 
@@ -2823,16 +2837,23 @@ fn quoted_interior(text: &str) -> Option<Range<usize>> {
 }
 
 fn statements_in(sql: &str) -> Vec<Range<usize>> {
+    parsed_statements(sql).0
+}
+
+fn parsed_statements(sql: &str) -> (Vec<Range<usize>>, Option<Tree>) {
     let mut parser = Parser::new();
-    parser
+    let tree = parser
         .set_language(&tree_sitter_sequel::LANGUAGE.into())
         .ok()
-        .and_then(|_| parser.parse(sql, None))
-        .map(|tree| collect_statements(&tree, sql))
+        .and_then(|_| parser.parse(sql, None));
+    let statements = tree
+        .as_ref()
+        .map(|tree| collect_statements(tree.root_node(), sql))
         .unwrap_or_default()
         .into_iter()
         .flat_map(|statement| split_at_blank_lines(&mut parser, sql, statement))
-        .collect()
+        .collect();
+    (statements, tree)
 }
 
 /// A statement cut at the blank lines where it is two the user forgot the
@@ -2993,6 +3014,10 @@ fn batches(sql: &str) -> Vec<Range<usize>> {
 /// batch, and a `BEGIN … END` block (`CASE … END` counted too, as it closes on
 /// the same word) whole.
 fn tsql_statements(sql: &str, batch: Range<usize>) -> Vec<Range<usize>> {
+    tsql_buffer(sql, batch).0
+}
+
+fn tsql_buffer(sql: &str, batch: Range<usize>) -> (Vec<Range<usize>>, Option<Tree>) {
     let text = &sql[batch.clone()];
     let (words, brackets) = tsql_scan(text);
     let mut masked = text.as_bytes().to_vec();
@@ -3046,16 +3071,18 @@ fn tsql_statements(sql: &str, batch: Range<usize>) -> Vec<Range<usize>> {
     };
 
     let mut statements: Vec<Range<usize>> = Vec::new();
-    for statement in statements_in(&masked) {
+    let (ranges, tree) = parsed_statements(&masked);
+    for statement in ranges {
         match statements.last_mut() {
             Some(last) if routine(last.start) || depth_at(last.end) > 0 => last.end = statement.end,
             _ => statements.push(statement),
         }
     }
-    statements
+    let statements = statements
         .into_iter()
         .map(|range| batch.start + range.start..batch.start + range.end)
-        .collect()
+        .collect();
+    (statements, tree)
 }
 
 /// What of `sql` to send to SQL Server: the one batch it holds, without the
@@ -16143,30 +16170,16 @@ mod tests {
         );
     }
 
-    /// What the Run action submits for a non-empty selection: the branch of
-    /// `Workspace::sql_to_run` that reads the selection. That method needs a
-    /// GPUI `Entity<EditorState>`, so this composes the same three pure
-    /// pieces it does, and a change there has to be mirrored here.
-    ///
-    /// `None` is "there is no statement to run".
+    /// The editor's one-submission path, including the original byte offsets.
     fn submitted_for_selection(
         engine: crate::db::Engine,
         buffer: &str,
         selection: Range<usize>,
     ) -> Option<Result<String, String>> {
         assert!(!selection.is_empty());
-        // The editor's selection is a byte range into the buffer. Slicing off a
-        // character boundary would panic, which is what the offsets named in
-        // the tests below rule out.
-        assert!(
-            buffer.is_char_boundary(selection.start) && buffer.is_char_boundary(selection.end),
-            "{engine:?}: {selection:?}"
-        );
-        match one_batch(engine, &buffer[selection]) {
-            Ok(batch) if batch.trim().is_empty() => None,
-            Ok(batch) => Some(Ok(batch.to_string())),
-            Err(message) => Some(Err(message)),
-        }
+        RunBuffer::new(engine, buffer)
+            .sql_to_run(engine, buffer, selection)
+            .map(|result| result.map(|(_, sql)| sql))
     }
 
     /// The answer to `HARD-07`, "does a shipped route submit text that reaches
@@ -16277,29 +16290,20 @@ mod tests {
         assert!(gate(&verdict, Mode::ReadOnly, &[]).is_some());
     }
 
-    /// An empty selection does not take the selection branch: `sql_to_run`
-    /// falls through to the statement under the cursor, so the whole-selection
-    /// answer above says nothing about it. Here the cursor sits inside the
-    /// comment, byte 20, and the statement it runs is `SELECT 1`, not the
-    /// comment: the splitter has no statement for a comment on its own.
     #[test]
-    fn an_empty_selection_runs_the_statement_at_the_cursor_and_not_the_selection() {
+    fn a_caret_in_an_executable_comment_runs_nothing() {
         let buffer = "-- café\n/*M!100100 SET SESSION TRANSACTION READ WRITE */\nSELECT 1;\n";
-
         for engine in sql_engines() {
-            // An empty selection is no selection to `queued_statements`.
             assert_eq!(
                 queued_statements(engine, buffer, Some(20..20)),
                 queued_statements(engine, buffer, None),
                 "{engine:?}"
             );
-            if batches_on(engine) {
-                continue;
-            }
-            let range = Buffer::for_engine(engine, buffer)
-                .statement_at(20)
-                .unwrap_or_else(|| panic!("{engine:?}: the buffer holds a statement"));
-            assert_eq!(&buffer[range], "SELECT 1", "{engine:?}");
+            assert_eq!(
+                RunBuffer::new(engine, buffer).target(20..20),
+                None,
+                "{engine:?}"
+            );
         }
     }
 

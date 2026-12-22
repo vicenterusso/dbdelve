@@ -674,13 +674,19 @@ The shape a change to the main pane has to fit (`session.rs`, with the
   Results visibility is per tab and not persisted. The first streamed result
   reveals a hidden pane; hiding it again lasts through later batches while
   fetching continues. Completion reveals readable results again.
-- **A query tab frames what Run would send** (`session::run_span`, kept up
-  by `frame_run_span`): with no selection, the statement under the cursor,
-  read by the same `Buffer::statement_at` Run reads, so the frame never names
-  another statement; a `UNION`'s inner `SELECT` frames the whole `UNION`. A
-  selection clears it, since the selection is what runs and shows itself. It
-  observes the editor, which has no cursor event, and parses again only when
-  the text changed.
+- **A query tab frames what Run would send.** Run, its parameter prompt,
+  Explain and the frame use `sql::RunBuffer::target`. On SQL, a cursor on
+  `BEGIN` takes the whole transaction through its `COMMIT` or `ROLLBACK`.
+  Inside, it takes just the current statement, including the closing command
+  on its own. A nested subquery or CTE body can run on its own. A `UNION`
+  stays together. The caret just after a semicolon still ends that statement.
+  A gap or comment between statements runs nothing and leaves the result alone.
+  Keep this choice separate from `Buffer::statement_at`, whose nearest
+  statement is still useful for completion and formatting.
+  A selection that touches multiple statements expands to their boundaries,
+  even inside a transaction. Only an expanded selection needs a frame. The
+  editor has no cursor event, so `frame_run_span` observes it and rebuilds
+  the ranges only when the text changes.
 - **A blank line ends a statement only between two that each read whole.**
   A statement the grammar could not read whole, like two the user left the
   `;` out between, is cut at a blank line where the text since the last cut
@@ -696,7 +702,9 @@ The shape a change to the main pane has to fit (`session.rs`, with the
   never typed into the buffer.
 - **A selection holding more than one statement runs each of them in turn, one
   chip per result set, unless every one is a plain read, when they run at
-  once.** `sql::queued_statements` splits it and `Queue` on
+  once.** `sql::RunBuffer::queue` keeps a fully selected transaction together
+  and uses `sql::queued_statements` for SQL Server batches and non-SQL
+  commands. `Queue` on
   the tab is the queue: `remaining` is what has not gone out, `done` holds a
   `Finished` per result kept, and `showing` says which of them the tab's one
   `query`/`results` pair is displaying. That is one per statement on four

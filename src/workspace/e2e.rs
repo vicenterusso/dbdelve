@@ -7756,6 +7756,77 @@ fn a_saved_cmd_h_binding_runs_instead_of_hiding_the_app(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn run_on_an_update_does_not_replay_the_transaction(cx: &mut TestAppContext) {
+    store::tests::with_home(|| {
+        let (workspace, cx) = launch_on_a_writable_t(cx);
+        cx.executor().allow_parking();
+        let sql = "BEGIN;\nINSERT INTO t VALUES (1);\n\nUPDATE t SET id = 2 WHERE id = 1;\nCOMMIT;";
+        let editor = query_tab(&workspace, cx, |tab, _, _| tab.editor.clone());
+        cx.update(|window, cx| editor.update(cx, |input, cx| input.set_value(sql, window, cx)));
+        let run_at = |at: &str, cx: &mut VisualTestContext| {
+            let offset = sql.find(at).unwrap();
+            cx.update(|window, cx| {
+                editor.update(cx, |input, cx| {
+                    input.set_selected_range(offset..offset, cx);
+                    input.focus(window, cx);
+                });
+            });
+            cx.simulate_keystrokes("secondary-enter");
+            settle(cx);
+        };
+        run_at("UPDATE", cx);
+        let update = "UPDATE t SET id = 2 WHERE id = 1";
+        assert_eq!(history_sql(&workspace, cx), [update]);
+        run_at("\nUPDATE", cx);
+        assert_eq!(history_sql(&workspace, cx), [update]);
+        query_tab(&workspace, cx, |tab, _, _| {
+            assert!(matches!(tab.query, QueryState::Complete { .. }));
+        });
+        run_at("BEGIN", cx);
+        assert_eq!(
+            history_sql(&workspace, cx),
+            [sql.trim_end_matches(';'), update]
+        );
+        query_tab(&workspace, cx, |tab, _, _| {
+            assert!(matches!(tab.query, QueryState::Complete { .. }));
+        });
+        assert!(!in_transaction(&workspace, cx));
+        assert_eq!(buffer(&workspace, cx), sql);
+        quit(workspace, cx);
+    });
+}
+
+#[gpui::test]
+fn run_asks_only_for_the_parameters_of_the_inner_query(cx: &mut TestAppContext) {
+    store::tests::with_home(|| {
+        let (workspace, cx) = launch_on_a_writable_t(cx);
+        let sql = "BEGIN; UPDATE t SET id = :new_id WHERE id IN (SELECT :old_id); COMMIT;";
+        let editor = query_tab(&workspace, cx, |tab, _, _| tab.editor.clone());
+        cx.update(|window, cx| {
+            editor.update(cx, |input, cx| {
+                input.set_value(sql, window, cx);
+                let at = sql.find("SELECT").unwrap();
+                input.set_selected_range(at..at, cx);
+            });
+        });
+        cx.simulate_keystrokes("secondary-enter");
+        settle(cx);
+        settle(cx);
+        workspace.read_with(cx, |workspace, _| {
+            let fields = &workspace.parameter_prompt.as_ref().unwrap().fields;
+            assert_eq!(fields.len(), 1);
+            assert_eq!(fields[0].0, "old_id");
+        });
+        cx.simulate_input("42");
+        press(cx, "enter");
+        settle(cx);
+        assert_eq!(history_sql(&workspace, cx), ["SELECT 42"]);
+        assert_eq!(buffer(&workspace, cx), sql);
+        quit(workspace, cx);
+    });
+}
+
+#[gpui::test]
 fn a_selection_failing_part_way_says_what_it_already_committed(cx: &mut TestAppContext) {
     store::tests::with_home(|| {
         let (workspace, cx) = launch_on_sqlite_holding(cx, "CREATE TABLE t (a INTEGER);");
