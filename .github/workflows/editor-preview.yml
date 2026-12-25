@@ -25,7 +25,7 @@ jobs:
         run: |
           sudo apt-get update -o Acquire::Retries=3
           sudo apt-get install -y xdotool xclip xvfb xauth x11-utils libxkbcommon-x11-0 libvulkan1 \
-            mesa-vulkan-drivers fonts-dejavu-core sqlite3 imagemagick tesseract-ocr
+            mesa-vulkan-drivers fonts-dejavu-core sqlite3 imagemagick
       - name: Check the native editor on a temporary database
         run: |
           mkdir -p shots
@@ -94,6 +94,17 @@ jobs:
           xdotool key ctrl+End
           sleep 0.65
           shot last-line
+          paste "WITH RECURSIVE series(n) AS (
+              SELECT 1
+              UNION ALL
+              SELECT n + 1 FROM series WHERE n < 6000000
+          )
+          SELECT SUM(n) AS total FROM series;"
+          xdotool key ctrl+Return
+          sleep 0.32
+          shot running
+          sleep 4
+          shot finished
           paste "$(echo "$long" | sed 's/FROM orders/FROM missing_orders/')"
           xdotool key ctrl+Return
           sleep 1.4
@@ -103,21 +114,31 @@ jobs:
           WHERE status = 'Pending'"
           paste "$update;"
           shot before
-          point=$(tesseract shots/before.png stdout --psm 11 tsv 2>/dev/null | awk 'tolower($12)=="return" && $8 < 250 { print int($7 + $9/2),int($8 + $10/2); exit }')
-          if [ -n "$point" ]; then
-            echo "Clicking the Return rows button at $point"
-            xdotool mousemove $point click 1 mousemove 1400 855
-            sleep 0.7
-          else
-            echo "No button coordinates from OCR. Exercise the clause directly."
-            paste "$update
+          xdotool key ctrl+a
+          sleep 0.4
+          xdotool mousemove 380 108 click 1 mousemove 1400 855
+          sleep 0.7
+          shot first-click
+          xdotool key ctrl+c
+          sleep 0.3
+          test "$(xclip -selection clipboard -o)" = "$update
           RETURNING *;"
-          fi
+          xdotool mousemove 380 108 click 1 mousemove 1400 855
+          sleep 0.5
+          shot second-click
+          xdotool key ctrl+c
+          sleep 0.3
+          test "$(xclip -selection clipboard -o)" = "$update;"
+          xdotool mousemove 380 108 click 1 mousemove 1400 855
+          sleep 0.7
           shot ready
           test "$(sqlite3 "$db" "SELECT count(*) FROM orders WHERE status='Pending'")" = 3
           xdotool key ctrl+Return
           sleep 1.5
           shot updated
+          xdotool key Right
+          sleep 0.45
+          shot updated-caret
           test "$(sqlite3 "$db" "SELECT count(*) FROM orders WHERE status='Pending'")" = 0
           paste "INSERT INTO orders (id, customer, amount, status)
           VALUES (1006, 'Jordan', 350, 'Pending')
