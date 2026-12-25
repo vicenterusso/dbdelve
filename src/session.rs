@@ -36,8 +36,8 @@ use crate::{
     Workspace, completion,
     db::{
         CancelToken, Catalog, Connection, ConnectionConfig, Databases, DbError, Engine,
-        ExplainMode, Include, Levels, QueryResult, Relation, RelationKind, Routine, Row, Shown,
-        Structure, Syntax, Target,
+        ExplainMode, Include, Levels, Relation, RelationKind, Routine, Row, Shown, Structure,
+        Syntax, Target,
     },
     explain::{self, Plan, analysis::Analysis},
     explorer::{
@@ -55,7 +55,7 @@ use crate::{
     structure_grid::StructureGrid,
     theme::{ConnectionColor, theme},
     ui::row_readout,
-    workspace::SchemaExportDialog,
+    workspace::{DdlText, SchemaExportDialog},
 };
 
 /// Asked by a keep-alive ping once it holds its session: whether the session
@@ -1329,6 +1329,9 @@ pub(crate) struct Session {
     /// The view switch can hold focus before the JSON editor has ever opened,
     /// and the Map view holds it while the map, which takes no keys, is shown.
     pub(crate) view_focus: gpui::FocusHandle,
+    /// Includes the key picker and read-only grid even if a rerun replaces
+    /// the grid before the next frame can restore the editor's focus.
+    pub(crate) comparison_focus: gpui::FocusHandle,
     /// Every query file this profile has, open in a tab or not: what the
     /// sidebar's Files group and the palette list.
     pub(crate) saved_queries: Vec<String>,
@@ -1608,6 +1611,8 @@ pub(crate) struct InsertForm {
     pub(crate) schema: String,
     pub(crate) table: String,
     pub(crate) fields: Vec<InsertField>,
+    /// The field with the keyboard, as the last frame found it.
+    pub(crate) typing: Option<usize>,
 }
 
 pub(crate) struct InsertField {
@@ -1624,6 +1629,8 @@ pub(crate) struct InsertField {
     /// `Engine::new_row_sends_empty`: whether an emptied field is `''` or left
     /// out.
     pub(crate) sends_empty: bool,
+    /// The values offered under the field, where the column has any.
+    pub(crate) choices: Option<crate::choices::Choices>,
 }
 
 /// A catalog a database switch kept, with the configuration the switch
@@ -1992,6 +1999,7 @@ impl Session {
             explorer_category_sizes: Arc::new(HashMap::new()),
             editor_needs_focus: true,
             view_focus: cx.focus_handle(),
+            comparison_focus: cx.focus_handle(),
             saved_queries,
             query_directory,
             history: store::history(&id),
@@ -2395,7 +2403,7 @@ impl Session {
         self.result_views()?.json.as_ref()
     }
 
-    /// Whether the result pane offers its Table / JSON / Map switch at all.
+    /// Whether the result pane offers its view switch at all.
     pub(crate) fn offers_result_views(&self, cx: &App) -> bool {
         // The tree is its own view of the same keys, drawn with its own
         // Flat/Tree switch; a Table/JSON bar over it would offer to change a
@@ -2418,10 +2426,10 @@ impl Session {
             .is_some_and(|results| results.read(cx).delegate().has_json_rows())
     }
 
-    /// Whether `view` is one the switch offers for the result in front: Map
-    /// only where a column holds geometry or geography.
+    /// Compare belongs to query tabs. Map needs geometry or geography.
     pub(crate) fn offers(&self, view: ResultView, cx: &App) -> bool {
         self.offers_result_views(cx)
+            && (view != ResultView::Compare || self.active_query_tab().is_some())
             && (view != ResultView::Map
                 || self.active_results().is_some_and(|results| {
                     results
@@ -2433,9 +2441,8 @@ impl Session {
                 }))
     }
 
-    /// Why `view` cannot be opened now, or `None` when it can. Both JSON and
-    /// the map show the rows as fetched, so neither opens over an edit. The
-    /// row panel's Edit alone is no edit: opening either view leaves it
+    /// Why `view` cannot be opened now, or `None` when it can. Only Table can show edits. The
+    /// row panel's Edit alone is no edit: opening another view leaves it
     /// (`Workspace::set_result_view`).
     pub(crate) fn view_blocked(&self, view: ResultView, cx: &App) -> Option<String> {
         let grid = self.active_results()?.read(cx).delegate();
@@ -2466,13 +2473,14 @@ impl Session {
     }
 
     /// What holds the keyboard for the result in front while it is shown
-    /// other than as a table: the JSON editor, or for the map, which takes
-    /// no keys, the switch over it.
+    /// other than as a table: the JSON editor or the switch above the pane.
     pub(crate) fn view_focus_target(&self, cx: &App) -> Option<Focus> {
         match self.shown_view(cx) {
             ResultView::Table => None,
             ResultView::Json => Some(Focus::Json(self.json_results()?.editor.clone())),
-            ResultView::Map => Some(Focus::Map(self.view_focus.clone())),
+            ResultView::Compare | ResultView::Map => {
+                Some(Focus::ViewSwitch(self.view_focus.clone()))
+            }
         }
     }
 
@@ -2941,9 +2949,8 @@ pub(crate) struct AutoCommitPrompt {
 pub(crate) enum Focus {
     Buffer(Entity<EditorState>),
     Json(Entity<EditorState>),
-    /// The Map view's pane: the map takes no keys, so the pane holds the
-    /// keyboard for the bindings that leave it.
-    Map(gpui::FocusHandle),
+    /// The switch holds the keyboard for views without an editor.
+    ViewSwitch(gpui::FocusHandle),
     Grid(Entity<TableState<ResultGrid>>),
     /// The key tree of a relation whose view is grouped: the grid is not
     /// mounted there, so the tree holds the keyboard itself.
@@ -2967,11 +2974,12 @@ pub(crate) enum ResultView {
     Json,
     /// Every row's value of one spatial column, on one map.
     Map,
+    Compare,
 }
 
 impl ResultView {
     /// In the switch's order.
-    pub(crate) const ALL: [Self; 3] = [Self::Table, Self::Json, Self::Map];
+    pub(crate) const ALL: [Self; 4] = [Self::Table, Self::Json, Self::Map, Self::Compare];
 
     /// The switch's word for it, which also names its debug selector.
     pub(crate) fn label(self) -> &'static str {
@@ -2979,6 +2987,7 @@ impl ResultView {
             Self::Table => "Table",
             Self::Json => "JSON",
             Self::Map => "Map",
+            Self::Compare => "Compare",
         }
     }
 
@@ -2987,6 +2996,7 @@ impl ResultView {
             Self::Table => crate::icons::icon::TABLE,
             Self::Json => crate::icons::icon::QUERIES_MONGO,
             Self::Map => crate::icons::icon::MAP,
+            Self::Compare => crate::icons::icon::PIN,
         }
     }
 
@@ -2994,7 +3004,7 @@ impl ResultView {
     /// table, the view every chord flips back to, has none of its own.
     pub(crate) fn binding(self) -> Option<&'static str> {
         match self {
-            Self::Table => None,
+            Self::Table | Self::Compare => None,
             Self::Json => Some("toggle_json_results"),
             Self::Map => Some("toggle_map_results"),
         }
@@ -3007,6 +3017,7 @@ impl ResultView {
             Self::Table => "as a table",
             Self::Json => "as JSON",
             Self::Map => "on a map",
+            Self::Compare => "in comparison view",
         }
     }
 
@@ -3017,13 +3028,14 @@ impl ResultView {
 }
 
 /// The result pane's views of one open tab: which one is shown, and what
-/// the JSON and Map views keep once opened. Not persisted, like the rest of
+/// the other views keep once opened. Not persisted, like the rest of
 /// an open tab's panes.
 #[derive(Default)]
 pub(crate) struct ResultViews {
     pub(crate) shown: ResultView,
     pub(crate) json: Option<crate::views::JsonResults>,
     pub(crate) map: Option<crate::workspace::ResultMap>,
+    pub(crate) comparison: Option<Box<crate::workspace::Comparison>>,
 }
 
 /// How much of a server's roles is known, read on a side connection.
@@ -4004,14 +4016,9 @@ pub(crate) struct Queue<G = Entity<TableState<ResultGrid>>> {
     /// Without this an ordinary Run, a header sort or a grid edit on such a
     /// tab would land in `done` as another of the queue's statements.
     pub(crate) awaiting: bool,
-    /// One empty grid per statement still to run, built when the run started.
-    ///
-    /// Every statement needs its own, or the result stored in `done` is
-    /// overwritten by the statement after it -- and the completion that lands
-    /// a result runs on the executor, where there is no `Window` to build one
-    /// with. ponytail: the whole queue's grids are allocated up front, which
-    /// is the same count they reach anyway; take a window into
-    /// `execute_unchecked` if one ever needs to be built later than this.
+    /// One empty grid per later statement in a sequential queue. Extra sets
+    /// get their own grids when the submission lands, so they cannot use up
+    /// the grids reserved for statements that have yet to run.
     pub(crate) spare: Vec<G>,
     /// The values the parameter prompt gave the selection, put into each
     /// statement as it is sent (`sql::with_parameters`), so every range above
@@ -4101,56 +4108,30 @@ impl<G: Clone> Queue<G> {
             .position(|finished| finished.start == start)
     }
 
-    /// A submission's result sets after its first, put into `done` at `at` as
-    /// results of their own, with the grids they will be shown in, and how
-    /// many there was no grid for. A result being read past `at` stays the
-    /// one on screen.
-    ///
-    /// The grids are the ones the run reserved, because the completion that
-    /// lands them has no `Window` to build another with.
-    ///
-    /// ponytail: the reservation is one per statement in the batch, which is
-    /// an upper bound for an ordinary batch and not for a procedure, a loop or
-    /// a trigger; a set past the last spare is dropped and said so rather than
-    /// shown. Take a window into `execute_unchecked` if a set has to be able
-    /// to arrive unreserved.
-    pub(crate) fn land_sets(
-        &mut self,
-        at: usize,
-        start: usize,
-        rest: Vec<QueryResult>,
-    ) -> (Vec<(G, QueryResult)>, usize) {
-        let mut extra = Vec::new();
-        let mut dropped = 0;
-        for (offset, set) in rest.into_iter().enumerate() {
-            let Some(grid) = self.spare.pop() else {
-                dropped += 1;
-                continue;
+    /// A standalone submission opens its result picker on the first set.
+    /// A queue already in progress keeps following its newest result unless
+    /// the user has selected an earlier one.
+    pub(crate) fn land_statement(&mut self, first: Finished<G>, rest: Vec<Finished<G>>) {
+        let first_at = self.done.len();
+        let standalone = self.done.is_empty() && self.remaining.is_empty();
+        self.done.push(first);
+        self.done.extend(rest);
+        if self.showing >= first_at {
+            self.showing = if standalone {
+                first_at
+            } else {
+                self.done.len() - 1
             };
-            self.done.insert(
-                at + extra.len(),
-                Finished {
-                    // A set after the first has no statement of its own to be
-                    // named after: one batch produced them all, and the chip
-                    // says which of its results this is.
-                    sql: format!("Result {}", offset + 2),
-                    start,
-                    state: QueryState::Complete {
-                        rows: set.total_rows(),
-                        bytes: set.bytes,
-                        elapsed: set.elapsed,
-                        rows_affected: set.rows_affected,
-                        messages: Vec::new(),
-                    },
-                    grid: grid.clone(),
-                },
-            );
-            extra.push((grid, set));
         }
+    }
+
+    /// Insert the submission's later sets beside its first. Keep the result
+    /// being read on screen even if some sets land ahead of it.
+    pub(crate) fn land_sets(&mut self, at: usize, rest: Vec<Finished<G>>) {
         if self.showing >= at {
-            self.showing += extra.len();
+            self.showing += rest.len();
         }
-        (extra, dropped)
+        self.done.splice(at..at, rest);
     }
 }
 
@@ -4814,7 +4795,7 @@ impl ObjectTab {
 }
 
 /// What the explorer -- or a session read back from disk -- hands over to open
-/// a tab. A routine arrives whole, because its body is already in the catalog.
+/// a tab. A routine arrives as the catalog has it.
 pub(crate) enum OpenedObject {
     Relation {
         schema: String,
@@ -5078,7 +5059,7 @@ pub(crate) enum ObjectBody {
         /// A filter edited since names no tab, and Data falls back to any.
         origin: Option<String>,
     },
-    Routine(Routine),
+    Routine(OpenRoutine),
     /// A schema's ER diagram. One per schema: the table in focus and where
     /// the cards are are the view's state, not the tab's identity.
     Diagram {
@@ -5154,6 +5135,14 @@ pub(crate) fn relation_rows(
         true => Some(row_readout(rows, rows)),
         false => (rows > 0).then(|| format!("\u{2248}{}", row_readout(rows, rows))),
     }
+}
+
+/// A routine as its tab shows it.
+pub(crate) struct OpenRoutine {
+    pub(crate) routine: Routine,
+    /// The catalog's own, or read when the tab is shown where the catalog has
+    /// only the body (`Target::reads_routine_ddl`).
+    pub(crate) definition: DdlText,
 }
 
 pub(crate) enum StructureState {
@@ -6510,6 +6499,7 @@ mod tests {
             schema: "public".into(),
             table: "t".into(),
             fields: Vec::new(),
+            typing: None,
         }
     }
 
@@ -6893,8 +6883,13 @@ mod tests {
         // The batch at 0 finishes last of the three and answers with three
         // sets: the two after its first go right behind it.
         let at = queue.lane(0).unwrap();
-        let (extra, dropped) = queue.land_sets(at + 1, 0, vec![QueryResult::default(); 2]);
-        assert_eq!((extra.len(), dropped), (2, 0));
+        let later = |number, grid| Finished {
+            sql: format!("Result {number}"),
+            start: 0,
+            state: complete.clone(),
+            grid,
+        };
+        queue.land_sets(at + 1, vec![later(2, 102), later(3, 103)]);
         let labels: Vec<_> = queue.done.iter().map(|f| f.sql.as_str()).collect();
         assert_eq!(
             labels,
@@ -6915,9 +6910,8 @@ mod tests {
         assert_eq!(queue.lane(90), Some(5));
         // And the result being read is still the one on screen.
         assert_eq!(queue.done[queue.showing].sql, "SELECT 30");
-        // A set past the last reserved grid is counted, not shown.
-        let (extra, dropped) = queue.land_sets(5, 60, vec![QueryResult::default(); 1]);
-        assert_eq!((extra.len(), dropped), (0, 1));
+        // Additional sets must leave the next statements their own grids.
+        assert_eq!(queue.spare, [100, 101]);
     }
 
     #[test]
@@ -6951,7 +6945,7 @@ mod tests {
             parameters: Vec::new(),
         };
         // A batch's later sets carry none: the batch's are on its first.
-        queue.land_sets(1, 0, vec![QueryResult::default()]);
+        queue.land_sets(1, vec![entry("Result 2", 0, said(&[]), 14)]);
         assert!(queue.done[1].state.messages().is_empty());
 
         let slot = said(&["done", "twice"]);
@@ -7072,6 +7066,29 @@ mod tests {
             spare: Vec::new(),
             parameters: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_standalone_submission_opens_its_picker_on_the_first_result() {
+        let finished = |grid| Finished {
+            sql: String::new(),
+            start: 0,
+            state: QueryState::Idle,
+            grid,
+        };
+        let mut queue = finished_queue(0);
+        queue.done.clear();
+        queue.land_statement(finished(0), vec![finished(1), finished(2)]);
+        assert_eq!(queue.done[queue.showing].grid, 0);
+        assert_eq!(queue.done.len(), 3);
+
+        queue.showing = 1;
+        queue.land_statement(finished(3), vec![finished(4)]);
+        assert_eq!(queue.done[queue.showing].grid, 1);
+
+        queue.showing = queue.done.len();
+        queue.land_statement(finished(5), vec![finished(6)]);
+        assert_eq!(queue.done[queue.showing].grid, 6);
     }
 
     #[test]
