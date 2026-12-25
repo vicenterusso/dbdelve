@@ -5,39 +5,17 @@ with GPUI, no Electron and no JVM: instant startup, friendly on your memory,
 and smooth scrolling through large tables where other clients crash or
 introduce limits.
 
-
 ## About this fork
 
-This is a fork of [ShayanAbbas1/dbdelve](https://github.com/ShayanAbbas1/dbdelve).
-It follows upstream and adds the features below, several of them borrowed
-from DataGrip. Builds come from the `fork-build.yml` workflow in GitHub
-Actions.
+This is my personal fork of [ShayanAbbas1/dbdelve](https://github.com/ShayanAbbas1/dbdelve).
+I used DataGrip every day and wanted to keep a few habits, like checking
+exactly which query will run before I press Ctrl+Enter. I adapted DBDelve
+to fit how I work. If you find these changes useful too, great.
 
-**Editor**
+[See what this fork adds, with screenshots and SQL examples](FORK_FEATURES.md).
 
-- Run frames the SQL it will send. On `BEGIN` it runs the transaction.
-  Inside the transaction it runs just the current statement or subquery.
-  Between statements it does nothing.
-- A statement ends at a blank line between two complete statements, and a
-  faint `;` shows where one ends without a semicolon.
-- A run bar over the buffer, with an open transaction kept in view.
-- Each statement shows its run time once it runs; a failure is named on its
-  mark, and clicking a mark shows that statement's result.
-- `:name` and `${name}` parameters: their values are asked for before a run.
-- Ctrl-click a table or view name in a query to open it.
-
-**Results grid**
-
-- Find text in the results with `secondary-f`, with next and previous.
-- Aggregates of the selected cells (count, sum, average, min, max) in the
-  status bar.
-- Pending edits get Discard and Apply buttons over the grid.
-- The statements in the apply review can be copied.
-
-**Tabs and connections**
-
-- An untitled query tab can be renamed.
-- A connection can have a custom color.
+The installation instructions below are for upstream DBDelve. This fork's
+Linux builds come from the [fork-build workflow](.github/workflows/fork-build.yml).
 
 ## Community
 
