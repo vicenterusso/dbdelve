@@ -1,0 +1,143 @@
+name: editor-preview
+
+on:
+  push:
+    branches: [qa/editor-pr-4]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  preview:
+    if: github.repository == 'vicenterusso/dbdelve'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Download the PR's Linux build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 51857223666 --repo vicenterusso/dbdelve --name dbdelve-linux-x86_64
+          mkdir app
+          tar -xzf dbdelve-*.tar.gz -C app --strip-components=1
+      - name: Headless display
+        run: |
+          sudo apt-get update -o Acquire::Retries=3
+          sudo apt-get install -y xdotool xclip xvfb xauth x11-utils libxkbcommon-x11-0 libvulkan1 \
+            mesa-vulkan-drivers fonts-dejavu-core sqlite3 imagemagick tesseract-ocr
+      - name: Check the native editor on a temporary database
+        run: |
+          mkdir -p shots
+          xvfb-run -a -s "-screen 0 1480x960x24" bash -eu <<'UI'
+          unset WAYLAND_DISPLAY WAYLAND_SOCKET
+          export XDG_SESSION_TYPE=x11 DBDELVE_VARIANT=dev LP_NUM_THREADS=3
+          export VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp*.json' -print -quit)"
+          export HOME="$RUNNER_TEMP/test" XDG_DATA_HOME="$RUNNER_TEMP/data" XDG_CONFIG_HOME="$RUNNER_TEMP/config" XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg"
+          mkdir -pm700 "$HOME" "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME/dbdelve-dev"
+          db="$RUNNER_TEMP/orders.sqlite"
+          sqlite3 "$db" <<'SQL'
+          CREATE TABLE orders(id INTEGER PRIMARY KEY, customer TEXT, amount INTEGER, status TEXT);
+          INSERT INTO orders VALUES
+              (1001, 'Avery', 180, 'Paid'),
+              (1002, 'Blake', 240, 'Pending'),
+              (1003, 'Casey', 320, 'Pending'),
+              (1004, 'Drew', 120, 'Paid'),
+              (1005, 'Ellis', 270, 'Pending');
+          SQL
+          cat > "$XDG_DATA_HOME/dbdelve-dev/profiles.toml" <<PROFILE
+          active = "sales"
+          [settings]
+          check_for_updates = false
+          theme = "DBDelve Dark"
+          match_system_appearance = false
+          editor_font_size = 18.0
+          chrome_font_size = 15.0
+          [[profiles]]
+          id = "sales"
+          name = "Sales"
+          host = ""
+          database = ""
+          user = ""
+          engine = "sqlite"
+          path = "$db"
+          mode = "read-write"
+          PROFILE
+          ./app/dbdelve > "$RUNNER_TEMP/app.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; tail -20 "$RUNNER_TEMP/app.log"' EXIT
+          sleep 6
+          xwininfo -root -tree
+          win=$(xdotool search --onlyvisible --name '.' | head -1)
+          xdotool windowmove "$win" 0 0 windowsize "$win" 1480 960 windowfocus "$win"
+          xdotool mousemove 1400 855
+          sleep 1
+          shot() { import -window root "shots/$1.png"; }
+          paste() {
+            printf '%s' "$1" | xclip -selection clipboard
+            xdotool key --delay 90 ctrl+a ctrl+v
+            sleep 0.6
+            xdotool key ctrl+Home
+            sleep 0.55
+          }
+          shot initial
+          long=$(printf 'SELECT\n    id,\n    customer,\n    amount,\n    status,\n'; for i in $(seq 1 35); do printf '    amount + %d AS estimate_%d,\n' "$i" "$i"; done; printf '    ROUND(amount * 1.05) AS total\nFROM orders\nORDER BY id;')
+          paste "$long"
+          xdotool key ctrl+Return
+          sleep 0.15
+          shot highlight
+          sleep 1
+          shot success
+          xdotool mousemove 695 320 click --repeat 6 --delay 100 5
+          sleep 0.65
+          shot scrolled
+          xdotool key ctrl+End
+          sleep 0.65
+          shot last-line
+          paste "$(echo "$long" | sed 's/FROM orders/FROM missing_orders/')"
+          xdotool key ctrl+Return
+          sleep 1.4
+          shot failed
+          update="UPDATE orders
+          SET status = 'Paid'
+          WHERE status = 'Pending'"
+          paste "$update;"
+          shot before
+          point=$(tesseract shots/before.png stdout --psm 11 tsv 2>/dev/null | awk 'tolower($12)=="return" && $8 < 250 { print int($7 + $9/2),int($8 + $10/2); exit }')
+          if [ -n "$point" ]; then
+            echo "Clicking the Return rows button at $point"
+            xdotool mousemove $point click 1 mousemove 1400 855
+            sleep 0.7
+          else
+            echo "No button coordinates from OCR. Exercise the clause directly."
+            paste "$update
+          RETURNING *;"
+          fi
+          shot ready
+          test "$(sqlite3 "$db" "SELECT count(*) FROM orders WHERE status='Pending'")" = 3
+          xdotool key ctrl+Return
+          sleep 1.5
+          shot updated
+          test "$(sqlite3 "$db" "SELECT count(*) FROM orders WHERE status='Pending'")" = 0
+          paste "INSERT INTO orders (id, customer, amount, status)
+          VALUES (1006, 'Jordan', 350, 'Pending')
+          RETURNING *;"
+          xdotool key ctrl+Return
+          sleep 1.2
+          shot inserted
+          test "$(sqlite3 "$db" "SELECT count(*) FROM orders WHERE id=1006")" = 1
+          paste "DELETE FROM orders
+          WHERE id = 1006
+          RETURNING *;"
+          xdotool key ctrl+Return
+          sleep 1.2
+          shot deleted
+          test "$(sqlite3 "$db" "SELECT count(*) FROM orders WHERE id=1006")" = 0
+          UI
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: editor-preview
+          path: shots/*.png
+          retention-days: 1
+          if-no-files-found: error
