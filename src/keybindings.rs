@@ -24,6 +24,7 @@ use gpui::{KeyBinding, Keystroke};
 
 use gpui_component::input::ShowCompletions;
 
+use crate::actions::CloseRelative;
 use crate::{
     actions::{
         About, AcceptCompletion, AddFilter, ApplyEdits, CancelQuery, CheckForUpdates, ClearFilter,
@@ -33,7 +34,7 @@ use crate::{
         DiagramFocusDown, DiagramFocusLeft, DiagramFocusRight, DiagramFocusUp, DiscardEdits,
         Disconnect, DisconnectAgents, EditCell, ExpandAllSchemas, ExplainQuery, FindInDiagram,
         FindInResults, FocusSidebar, FollowForeignKey, FormatQuery, FuzzyOpen, GoToColumn,
-        GridFindNext, GridFindPrevious, Hide, HideColumn, HideOthers, ImportConnections,
+        GridFindNext, GridFindPrevious, Hide, HideColumn, HideOthers, HidePane, ImportConnections,
         ImportRows, ImportRowsFromClipboard, Minimize, MoveTabLeft, MoveTabRight, NewConnection,
         NewProject, NewQuery, NewRow, NextDialogButton, NextEdit, NextPage, NextProfile,
         NextResult, NextTab, OpenDiagramStructure, OpenDiagramTable, OpenLogsFolder, OpenSettings,
@@ -44,11 +45,11 @@ use crate::{
         ResetConfirmations, ResetEditorZoom, RollbackTransaction, RunQuery, SaveQuery, SaveQueryAs,
         SearchEverything, SelectDatabase, SelectTheme, SetDefault, SetEmpty, SetMode, SetNull,
         ShowAll, ShowAllColumns, ShowEditor, ShowMessages, ShowReferences, SortActiveColumn,
-        SubmitConnection, SwitchConnection, TickDialogBox, ToggleAutoCommit, ToggleComment,
-        ToggleJsonResults, ToggleMapResults, ToggleNextJoin, TogglePinColumn, ToggleResults,
-        ToggleResultsFocus, ToggleRowEdit, ToggleRowPanel, ToggleSidebar, ToggleStructure,
-        UsersListFirst, UsersListLast, UsersListNext, UsersListPrevious, ZoomEditorIn,
-        ZoomEditorOut,
+        SplitDown, SplitLeft, SplitRight, SplitUp, SubmitConnection, SwitchConnection,
+        TickDialogBox, ToggleAutoCommit, ToggleComment, ToggleJsonResults, ToggleMapResults,
+        ToggleNextJoin, TogglePinColumn, ToggleResults, ToggleResultsFocus, ToggleRowEdit,
+        ToggleRowPanel, ToggleSidebar, ToggleSplit, ToggleStructure, UsersListFirst, UsersListLast,
+        UsersListNext, UsersListPrevious, ZoomEditorIn, ZoomEditorOut,
     },
     db::ExplainMode,
     export::FixedCopy,
@@ -196,6 +197,9 @@ registry! {
     ("new_connection", "New Connection", None, ["secondary-shift-n"], NewConnection),
     ("new_project", "New Project", None, [], NewProject),
     ("close_tab", "Close Tab", None, ["secondary-w"], CloseTab),
+    ("close_other_tabs", "Close Other Tabs", None, [], CloseRelative::Others),
+    ("close_tabs_left", "Close Tabs to the Left", None, [], CloseRelative::Left),
+    ("close_tabs_right", "Close Tabs to the Right", None, [], CloseRelative::Right),
     // Zed's chord for closing every item in a pane.
     ("close_all_tabs", "Close All Tabs", None, ["secondary-k w"], CloseAllTabs),
     ("refresh_relation", "Refresh Rows", None, ["secondary-r"], RefreshRelation),
@@ -264,6 +268,12 @@ registry! {
     ("toggle_sidebar", "Toggle Sidebar", None, ["secondary-shift-s"], ToggleSidebar),
     // The kill switch for agent access. Unscoped, so it fires wherever focus is.
     ("disconnect_agents", "Disconnect Agents", None, ["secondary-shift-k"], DisconnectAgents),
+    ("split_right", "Split Right", None, ["secondary-k right"], SplitRight),
+    ("split_left", "Split Left", None, ["secondary-k left"], SplitLeft),
+    ("split_up", "Split Up", None, ["secondary-k up"], SplitUp),
+    ("split_down", "Split Down", None, ["secondary-k down"], SplitDown),
+    ("hide_pane", "Hide Pane", None, [], HidePane),
+    ("toggle_split", "Toggle Split Screen", None, ["secondary-k s"], ToggleSplit),
     // The chord VS Code folds its bottom panel with.
     ("toggle_results", "Toggle Results", None, ["secondary-j"], ToggleResults),
     ("toggle_row_panel", "Toggle Row Panel", None, ["secondary-shift-i"], ToggleRowPanel),

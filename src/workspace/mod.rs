@@ -24,6 +24,7 @@ mod files;
 mod filter_picker;
 mod filters;
 mod folders;
+pub(crate) use folders::DragLabel;
 mod forms;
 mod grant_edits;
 mod grants_dialog;
@@ -72,7 +73,7 @@ pub(crate) use result_map::{ResultMap, render_result_map};
 pub(crate) use users::RolesSide;
 pub(crate) use users::{GrantsOf, GrantsView, RoleForm};
 
-use crate::actions::{DisconnectAgents, ShowAgentActivity};
+use crate::actions::{CloseRelative, DisconnectAgents, ShowAgentActivity};
 use crate::channel::Channel;
 use crate::connection_form::{
     Origin, drops_saved_proxy_password, drops_saved_ssh_password, passphrase_to_persist,
@@ -2572,8 +2573,7 @@ impl Render for Workspace {
                 .session
                 .active_query_tab()
                 .is_some_and(|tab| tab.snapshot_refresh(profile.config.engine(), cx).is_some());
-        // A query tab's run, and the connection's transaction, are on its
-        // run bar instead (`views::render_run_bar`).
+        // A split has one run bar per editor but only one transaction per connection.
         let on_query = profile.session.active_query_tab().is_some();
         let running = match on_query {
             true => None,
@@ -2585,7 +2585,7 @@ impl Render for Workspace {
             running.or_else(|| views::render_paging(profile, self.custom_limit.as_ref(), cx));
         let view_sorting = views::render_view_sorting(profile, cx);
         let edit_mode = views::render_edit_mode(profile, cx);
-        let transaction = (!on_query)
+        let transaction = (!on_query || profile.session.split.is_some())
             .then(|| views::render_transaction(profile, cx))
             .flatten();
         let hidden_columns = views::render_hidden_columns(profile, cx);
@@ -3368,6 +3368,7 @@ impl Render for Workspace {
                     .on_action(cx.listener(Self::toggle_messages))
                     .on_action(cx.listener(Self::copy_plan_action))
                     .on_action(cx.listener(Self::set_row_limit))
+                    .on_action(cx.listener(Self::query_menu))
                     .on_action(cx.listener(Self::set_query_limit))
                     .on_action(cx.listener(Self::pick_edit_mode))
                     .on_action(cx.listener(Self::custom_row_limit))
@@ -3386,8 +3387,15 @@ impl Render for Workspace {
                     .on_action(cx.listener(Self::save_query))
                     .on_action(cx.listener(Self::save_query_as))
                     .on_action(cx.listener(Self::close_tab))
+                    .on_action(cx.listener(Self::close_relative))
                     .on_action(cx.listener(Self::close_all_tabs))
                     .on_action(cx.listener(Self::go_to_column))
+                    .on_action(cx.listener(Self::toggle_split))
+                    .on_action(cx.listener(Self::split_right))
+                    .on_action(cx.listener(Self::split_left))
+                    .on_action(cx.listener(Self::split_up))
+                    .on_action(cx.listener(Self::split_down))
+                    .on_action(cx.listener(Self::hide_pane))
                     .on_action(cx.listener(Self::toggle_results))
                     .on_action(cx.listener(Self::toggle_row_panel))
                     .on_action(cx.listener(Self::toggle_json_results))
