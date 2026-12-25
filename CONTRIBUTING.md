@@ -182,16 +182,22 @@ docker compose down -v && docker compose up -d --wait
 
 ## PR checks
 
-GitHub Actions checks formatting, lints and tests on the PR.
+On this fork, **fork-build** checks formatting, runs Clippy and unit tests
+and builds the Linux package on GitHub Actions for each PR to `main`.
 The Linux checks for code changes include database-backed tests.
 
-```sh
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test -- --include-ignored   # needs the databases up, see above
-```
+The **ci** workflow lists selected suites in the run summary. Each PR runs
+the checks for its changed files (`.github/ci/plan.py`). Full CI includes
+Linux, macOS, Windows, Db2, plugins and the vendored renderer tests.
 
-CI also lints and runs the unit tests on macOS and Windows for code changes.
+For drafts, CI can defer macOS, Windows and Db2 until the PR is marked
+**Ready for review**. A platform-only change still runs on its own runner.
+To request full coverage, add the `ci:full` label before pushing a commit,
+reopening the PR or marking it ready. The label alone does not start a run.
+To check a branch in this repository
+directly, choose **Actions → ci → Run workflow** and select the branch.
+Manual runs always use the full suite and test the branch tip. The PR
+workflow tests the merge with the base branch.
 Check the results for the latest revision before merging.
 
 ## Code conventions
@@ -259,6 +265,7 @@ chore(release): bump version to 0.3.8
 | Scope         | Covers                                                                  |
 | ------------- | ----------------------------------------------------------------------- |
 | `postgres`, `mysql`, `sqlite`, `mssql`, `mongo`, `redis`, `snowflake`, `turso`, `duckdb`, `clickhouse` | One engine's module in `src/db/` (MySQL covers MariaDB) |
+| `oracle`      | The Oracle dialect spoken through the ODBC bridge                       |
 | `db`          | Engine dispatch and what every engine shares (`src/db/mod.rs`)          |
 | `ssh`         | SSH tunnels                                                             |
 | `plugins`     | The plugin host, the protocol and the bridges under `plugins/`          |

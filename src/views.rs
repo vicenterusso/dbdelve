@@ -71,9 +71,9 @@ use crate::{
     scroller::{SmoothScrollable, scroll_to, smooth, smooth_for, smooth_scoped},
     selectable::SelectableStyledText,
     session::{
-        Conflict, EditMode, Explained, FileBinding, ObjectBody, ObjectTab, Profile, ProfileState,
-        QueryState, QueryTab, ResultView, Said, Session, StructureState, Tab, insert_left_out,
-        query_label, result_pane_is_expanded,
+        Conflict, EditMode, Explained, FileBinding, ObjectBody, ObjectTab, OpenRoutine, Profile,
+        ProfileState, QueryState, QueryTab, ResultView, Said, Session, StructureState, Tab,
+        insert_left_out, query_label, result_pane_is_expanded,
     },
     sidebar::ViewMode,
     sql::Mode,
@@ -85,7 +85,7 @@ use crate::{
         group_thousands, icon_button, icon_label_button, key_hint, keycap_text, kind_color,
         object_icon, reconnect_button, row_icon, section_label,
     },
-    workspace::{error_in_buffer, error_span},
+    workspace::{DdlText, error_in_buffer, error_span},
 };
 
 /// What the row panel needs that is not part of any one tab: whether it is
@@ -209,6 +209,9 @@ pub struct RowInput {
     /// seed is decoded again only when it changes, and a draft typed in one
     /// form is never read in another.
     pub binary: Option<(Option<result_grid::BinaryForm>, Option<NewValue>, u64)>,
+    /// The values offered under the input, where the column has any, from
+    /// when the field is first entered.
+    pub choices: Option<crate::choices::Choices>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1733,7 +1736,7 @@ impl RenderOnce for FilterValue {
 }
 
 /// One line of controls, at the height every other control strip is.
-fn control_row() -> gpui::Div {
+pub(crate) fn control_row() -> gpui::Div {
     div()
         .w_full()
         .h(px(layout::chrome(layout::TAB_HEIGHT)))
@@ -1773,15 +1776,24 @@ fn render_new_row_panel(
                         .gap(px(layout::SPACE_SM))
                         .child(
                             div()
-                                .flex_1()
                                 .min_w_0()
+                                .max_w(gpui::relative(0.5))
                                 .overflow_hidden()
                                 .text_ellipsis()
                                 .whitespace_nowrap()
                                 .child(field.column.clone()),
                         )
+                        // Takes what the name and the chips leave, and is cut
+                        // short in it: an enum's type spells out every value,
+                        // which the field's list already offers.
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_right()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
                                 .text_size(px(layout::chrome(layout::TEXT_XS)))
                                 .text_color(t.text_faint)
                                 .child(field.data_type.clone()),
@@ -1808,6 +1820,7 @@ fn render_new_row_panel(
                         )
                         .child(
                             choice_button(("insert-null", index), "NULL", field.nulled, t, cx)
+                                .debug_selector(|| format!("insert-null-{}", field.column))
                                 .accessibility_label(format!("{} NULL", field.column))
                                 .on_click(cx.listener(
                                     move |workspace, _: &ClickEvent, window, cx| {
@@ -1816,7 +1829,55 @@ fn render_new_row_panel(
                                 )),
                         ),
                 )
-                .child(Input::new(&field.input).small())
+                .child(
+                    div()
+                        .relative()
+                        .child(Input::new(&field.input).small())
+                        .children(
+                            field
+                                .choices
+                                .as_ref()
+                                .filter(|choices| form.typing == Some(index) && choices.is_shown())
+                                .map(|choices| {
+                                    let pick =
+                                        cx.listener(move |workspace, nth: &usize, window, cx| {
+                                            workspace.pick_insert_choice(
+                                                index,
+                                                Some(*nth),
+                                                window,
+                                                cx,
+                                            );
+                                        });
+                                    crate::choices::list(
+                                        choices,
+                                        layout::chrome(layout::TEXT_SM),
+                                        &t,
+                                        pick,
+                                    )
+                                }),
+                        )
+                        // Captured: a single-line input swallows `up` and
+                        // `down`, and Enter would otherwise be its own.
+                        .capture_action(cx.listener(move |workspace, _: &input::MoveUp, _, cx| {
+                            if workspace.step_insert_choice(index, -1, cx) {
+                                cx.stop_propagation();
+                            }
+                        }))
+                        .capture_action(cx.listener(
+                            move |workspace, _: &input::MoveDown, _, cx| {
+                                if workspace.step_insert_choice(index, 1, cx) {
+                                    cx.stop_propagation();
+                                }
+                            },
+                        ))
+                        .capture_action(cx.listener(
+                            move |workspace, _: &input::Enter, window, cx| {
+                                if workspace.pick_insert_choice(index, None, window, cx) {
+                                    cx.stop_propagation();
+                                }
+                            },
+                        )),
+                )
                 .into_any_element()
         })
         .collect();
@@ -1903,7 +1964,11 @@ fn render_routine(
 ) -> AnyElement {
     let t = *theme(cx);
     let code = fonts(cx).editor.clone();
-    let ObjectBody::Routine(routine) = &tab.body else {
+    let ObjectBody::Routine(OpenRoutine {
+        routine,
+        definition,
+    }) = &tab.body
+    else {
         return div().into_any_element();
     };
     let kind = match routine.kind {
@@ -1912,7 +1977,21 @@ fn render_routine(
     };
 
     let workspace = cx.entity().downgrade();
-    let (name, definition) = (routine.name.clone(), routine.definition.clone());
+    let name = routine.name.clone();
+    let copied = match definition {
+        DdlText::Ready(text) => text.clone(),
+        DdlText::Loading | DdlText::Failed(_) => String::new(),
+    };
+    let shown = match definition {
+        DdlText::Loading => div()
+            .text_color(t.text_muted)
+            .child("Reading the definition…"),
+        DdlText::Failed(message) => div()
+            .debug_selector(|| "routine-failed".into())
+            .text_color(t.danger)
+            .child(message.clone()),
+        DdlText::Ready(text) => div().font_family(code).child(text.clone()),
+    };
 
     div()
         .size_full()
@@ -1953,12 +2032,12 @@ fn render_routine(
                         .child(
                             button("copy-routine", "Copy", Tone::Quiet, Control::Compact, t)
                                 .debug_selector(|| "copy-routine".into())
-                                .disabled(definition.is_empty())
+                                .disabled(copied.is_empty())
                                 .on_click(move |_, _, cx| {
                                     _ = workspace.update(cx, |workspace, cx| {
                                         workspace.copy_routine_definition(
                                             &name,
-                                            definition.clone(),
+                                            copied.clone(),
                                             cx,
                                         );
                                     });
@@ -1974,8 +2053,7 @@ fn render_routine(
                 .overflow_y_scroll()
                 .smooth_scroll(&smooth_scoped("routine-definition", scope, cx))
                 .p(px(layout::SPACE_LG))
-                .font_family(code)
-                .child(routine.definition.clone()),
+                .child(shown),
         )
         .into_any_element()
 }
@@ -2082,6 +2160,10 @@ fn render_results(
     let staged = (json.is_none() && map.is_none() && pending > 0).then_some((pending, holds_rows));
     let pane = div().flex_1().min_h_0();
     let pane = match json {
+        None if shown == ResultView::Compare => {
+            let current = results.read(cx).delegate().shared_result();
+            pane.child(crate::workspace::render_comparison(session, current, t, cx))
+        }
         Some((focus, json)) => pane.track_focus(&focus).child(json),
         None => pane.child(render_result_body(
             engine,
@@ -2188,7 +2270,7 @@ fn render_edit_bar(
         .into_any_element()
 }
 
-/// The Table / JSON / Map switch for the result in front, on the bar above
+/// The view switch for the result in front, on the bar above
 /// the pane rather than over the rows, which it pushed down as it appeared.
 /// The map takes no keys, so the switch holds the keyboard for it, with the
 /// map's own controls beside it.
@@ -2956,6 +3038,7 @@ fn render_result_body(
                 .on_action(cx.listener(Workspace::set_null))
                 .on_action(cx.listener(Workspace::set_empty))
                 .on_action(cx.listener(Workspace::set_default))
+                .on_action(cx.listener(Workspace::revert_cell))
                 .on_action(cx.listener(Workspace::request_write_mode))
                 .on_action(cx.listener(Workspace::refuse_edit))
                 .on_action(cx.listener(Workspace::step_past_edge))
@@ -3834,12 +3917,58 @@ fn render_row_inspector(
                                     let (up_input, down_input) = (input.clone(), input.clone());
                                     let (up_scope, down_scope) =
                                         (scope.to_string(), scope.to_string());
+                                    let list = inputs
+                                        .and_then(|inputs| inputs.fields.get(col_ix)?.as_ref())
+                                        .filter(|_| row_panel.typing == Some(col_ix))
+                                        .and_then(|field| field.choices.as_ref())
+                                        .filter(|choices| choices.is_shown())
+                                        .map(|choices| {
+                                            let pick = cx.listener(
+                                                move |workspace, nth: &usize, window, cx| {
+                                                    workspace.pick_row_choice(
+                                                        row_ix,
+                                                        col_ix,
+                                                        Some(*nth),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                },
+                                            );
+                                            crate::choices::list(
+                                                choices,
+                                                layout::grid(layout::TEXT_SM),
+                                                &t,
+                                                pick,
+                                            )
+                                        });
                                     // Lines as typed, not as wrapped: a long
                                     // value on one line steps off at once.
                                     row.child(
                                         div()
+                                            .relative()
+                                            .children(list)
+                                            // Ahead of the field's own keys
+                                            // while its list shows: Enter
+                                            // takes the highlighted value, and
+                                            // `shift-enter` stays a newline.
+                                            .capture_action(cx.listener(
+                                                move |workspace, enter: &input::Enter, window, cx| {
+                                                    if enter.shift {
+                                                        return;
+                                                    }
+                                                    if workspace.pick_row_choice(
+                                                        row_ix, col_ix, None, window, cx,
+                                                    ) {
+                                                        cx.stop_propagation();
+                                                    }
+                                                },
+                                            ))
                                             .capture_action(cx.listener(
                                                 move |workspace, _: &input::MoveUp, window, cx| {
+                                                    if workspace.step_row_choice(col_ix, -1, cx) {
+                                                        cx.stop_propagation();
+                                                        return;
+                                                    }
                                                     if up_input.read(cx).cursor_position().line == 0
                                                     {
                                                         workspace.step_row_input(
@@ -3854,6 +3983,10 @@ fn render_row_inspector(
                                             ))
                                             .capture_action(cx.listener(
                                                 move |workspace, _: &input::MoveDown, window, cx| {
+                                                    if workspace.step_row_choice(col_ix, 1, cx) {
+                                                        cx.stop_propagation();
+                                                        return;
+                                                    }
                                                     let state = down_input.read(cx);
                                                     if state.cursor_position().line as usize + 1
                                                         >= state.text().lines_len()
@@ -3914,20 +4047,20 @@ fn render_row_inspector(
                                                         .document_order(order),
                                                     )
                                                 }
-                                                Some(text) if field.unparsed => {
-                                                    value.text_color(t.text_muted).child(
-                                                        SelectableStyledText::new(
+                                                Some(text) => value
+                                                    .text_color(if field.unparsed {
+                                                        t.text_muted
+                                                    } else {
+                                                        t.text
+                                                    })
+                                                    .child(
+                                                        SelectableStyledText::value(
                                                             id,
                                                             text,
-                                                            Vec::new(),
+                                                            t.text_muted.into(),
                                                         )
                                                         .document_order(order),
-                                                    )
-                                                }
-                                                Some(text) => value.text_color(t.text).child(
-                                                    SelectableStyledText::new(id, text, Vec::new())
-                                                        .document_order(order),
-                                                ),
+                                                    ),
                                                 None if field.missing => value,
                                                 // Italic so a NULL cannot be read
                                                 // as the four-letter string.
@@ -4737,9 +4870,10 @@ pub(crate) fn render_transaction(
 
 /// The tab strip. It sits directly above the tab's surface and starts where the
 /// editor's text does, so a tab labels the surface under it rather than the
-/// window: the active one is lifted to the editor's tone, the rest are names
-/// that reveal a wash on hover. No boxes, no hairlines — tone carries the
-/// state.
+/// window. No tab has a fill: every toggle under the strip is a pill, and a
+/// tab drawn as one more pill would read as one more toggle. The tab in front
+/// is its name at full ink over a rail on the strip's hairline; the rest are
+/// muted names that show a faint rail under the pointer.
 fn render_tab_strip(
     front: &Profile,
     profiles: &[Profile],
@@ -4754,39 +4888,66 @@ fn render_tab_strip(
     let session = &front.session;
     let runnable = session.editor(session.active).is_some();
     let complex = mode == ViewMode::Complex;
-    // The sidebar's selected row (`list_active` is `selection`), over the
-    // chrome the strip sits on, so the tab in front is marked the way the
-    // table it shows is.
-    let selected = t.selection.flatten(t.surface);
+    let code = fonts(cx).editor.clone();
 
-    let chip = |active: bool, tint: Option<ConnectionColor>| {
+    // Full height, so the rail at its foot lands on the strip's hairline.
+    // Bounded both ways and the name ellipsized, so a chip's width does not
+    // follow its name and the strip stops jumping as tabs open and close.
+    let chip = |active: bool, group: &str| {
         div()
-            .h(px(layout::chrome(layout::TAB_CHIP_HEIGHT)))
+            .group(SharedString::from(group.to_string()))
+            .relative()
+            .h_full()
+            .min_w(px(layout::chrome(layout::TAB_MIN_WIDTH)))
+            .max_w(px(layout::chrome(layout::TAB_MAX_WIDTH)))
             .flex()
             .flex_shrink_0()
             .items_center()
             .gap(px(layout::SPACE_XS))
-            .rounded(px(layout::RADIUS_CONTROL))
-            .map(|tab| {
-                if active {
-                    // The band's own flattening, as its legibility test reads
-                    // it: `t.text` over this stays above the floor in every
-                    // theme (`a_tinted_tab_chip_reads_in_every_theme`).
-                    let ground = tint.map_or(selected, |color| color.band(t).flatten(t.panel));
-                    tab.bg(ground).text_color(t.text)
-                } else {
-                    tab.text_color(t.text_muted)
-                        .hover(|style| style.bg(t.element_hover))
-                }
+            .pl(px(layout::SPACE_SM))
+            .pr(px(layout::SPACE_XS))
+            .map(|tab| match active {
+                true => tab.text_color(t.text),
+                false => tab
+                    .text_color(t.text_muted)
+                    .hover(|style| style.text_color(t.text)),
             })
+    };
+    // Colour marks the one tab that matters: behind it, every icon is the
+    // muted ink of its name, unless its connection is coloured.
+    let tab_icon = |active: bool, path: &'static str| -> AnyElement {
+        match active {
+            true => row_icon(t, path).into_any_element(),
+            false => icon(path)
+                .size(px(layout::chrome(layout::ICON_SIZE)))
+                .text_color(t.text_muted)
+                .into_any_element(),
+        }
     };
     let name_label = |name: String| {
         div()
-            .max_w(px(180.))
+            // Gives way to the connection after it, whose width is capped so
+            // the name keeps most of a crowded chip: it should still say
+            // which table it is, and the label whose.
+            .min_w_0()
+            .max_w(px(layout::chrome(layout::TAB_NAME_MAX_WIDTH)))
             .overflow_hidden()
             .text_ellipsis()
             .whitespace_nowrap()
             .child(name)
+    };
+    // The close button sits in front always, behind only under the pointer.
+    // An unsaved file's dot holds the slot until the pointer comes for it.
+    let close_slot = |shown: bool, group: &str| {
+        div()
+            .flex_shrink_0()
+            // At the chip's right edge however short the name, so a chip held
+            // at its minimum width keeps its button where the others do.
+            .ml_auto()
+            .when(!shown, |slot| slot.opacity(0.))
+            .group_hover(SharedString::from(group.to_string()), |style| {
+                style.opacity(1.)
+            })
     };
     // The connection a tab runs on and the database it is bound to, after its
     // name. A chip of another connection is the only way to tell whose tab it
@@ -4799,7 +4960,8 @@ fn render_tab_strip(
                     let name = chip_selector("context", &profile.id, tab);
                     move || name
                 })
-                .max_w(px(160.))
+                .flex_shrink_0()
+                .max_w(px(layout::chrome(layout::TAB_CONTEXT_MAX_WIDTH)))
                 .overflow_hidden()
                 .text_ellipsis()
                 .whitespace_nowrap()
@@ -4810,20 +4972,52 @@ fn render_tab_strip(
         )
     };
     // A coloured connection's chips wear its colour, as its titlebar and its
-    // sidebar row do, while the setting that colours them is on. A bar in the
-    // swatch on every chip; the front chip's ground is the band (see `chip`).
+    // sidebar row do, while the setting that colours them is on: the rail in
+    // front is in the connection's ink rather than the accent, and every one
+    // of its chips draws its icon in that ink, since in complex mode the
+    // strip mixes connections and the colour is the one way to tell them
+    // apart at a glance. The icon rather than a mark of its own: a dot reads
+    // as the unsaved file's, and a faint rail under every tab as a row of
+    // half-selected tabs.
     let tint_of = |profile: &Profile| profile.color.filter(|_| complex && color_titlebar);
-    let tint_bar = |color: ConnectionColor, profile: &Profile, tab: Tab| {
+    let tinted_icon = |color: ConnectionColor, profile: &Profile, tab: Tab, path: &'static str| {
         div()
             .debug_selector({
                 let name = chip_selector("tint", &profile.id, tab);
                 move || name
             })
-            .w(px(2.))
-            .h(px(layout::chrome(layout::TAB_CHIP_HEIGHT) * 0.6))
+            .flex()
             .flex_shrink_0()
+            .child(
+                icon(path)
+                    .size(px(layout::chrome(layout::ICON_SIZE)))
+                    .text_color(color.ink(t)),
+            )
+            .into_any_element()
+    };
+    let rail = |active: bool, tint: Option<ConnectionColor>, group: &str| {
+        // `a_tab_rail_reads_in_every_theme` holds the rail in front against
+        // the chrome under it.
+        let (rest, hover) = match active {
+            true => (
+                tint.map_or(t.tab_rail(), |color| color.ink(t)).alpha(1.),
+                None,
+            ),
+            false => (t.text.alpha(0.), Some(t.text.alpha(0.2))),
+        };
+        div()
+            .absolute()
+            .bottom_0()
+            .left(px(layout::SPACE_XS))
+            .right(px(layout::SPACE_XS))
+            .h(px(2.))
             .rounded_full()
-            .bg(color.swatch())
+            .bg(rest)
+            .when_some(hover, |rail, hover| {
+                rail.group_hover(SharedString::from(group.to_string()), move |style| {
+                    style.bg(hover)
+                })
+            })
     };
 
     // Middle-click closes the tab, as it does in every browser and editor,
@@ -4871,7 +5065,9 @@ fn render_tab_strip(
             .left(px(offset))
             // Lifted: a chip with no fill of its own would be a name sliding
             // over the names it passes.
-            .when(held, |chip| chip.bg(t.overlay))
+            .when(held, |chip| {
+                chip.bg(t.overlay).rounded(px(layout::RADIUS_CONTROL))
+            })
             .on_drag(DragTab, move |_, _, window, cx| {
                 let pointer = f32::from(window.mouse_position().x);
                 _ = begin.update(cx, |workspace, cx| {
@@ -4913,7 +5109,11 @@ fn render_tab_strip(
         // The chip in front is one of the connection in front only; every
         // connection keeps its own tab in front for when it comes back.
         let active_is = |tab: Tab| is_front && session.active == tab;
-        let leading = |tab: Tab| tint.map(|color| tint_bar(color, profile, tab));
+        let rail_of = |tab: Tab, group: &str| rail(active_is(tab), tint, group);
+        let icon_of = |tab: Tab, path: &'static str| match tint {
+            Some(color) => tinted_icon(color, profile, tab, path),
+            None => tab_icon(active_is(tab), path),
+        };
         let mut tabs = session
             .queries
             .iter()
@@ -4930,43 +5130,39 @@ fn render_tab_strip(
                     (None, 0) => "New Query".to_string(),
                     (None, _) => format!("New Query {}", position + 1),
                 };
-                chip(active_is(this), tint)
+                let active = active_is(this);
+                chip(active, &group)
                     .id(SharedString::from(format!("unsaved-query-tab-{pid}-{id}")))
                     .debug_selector({
                         let name = chip_selector("", pid, this);
                         move || name
                     })
-                    .group(group.clone())
-                    .px(px(layout::SPACE_SM))
-                    .children(leading(this))
+                    .child(rail_of(this, &group))
                     // A pen, not a file: an unsaved buffer is a place to write, and
                     // the distinction is what makes the saved tabs read as files.
-                    .child(row_icon(t, icon::SCRATCH_QUERY))
-                    .child(label)
+                    .child(icon_of(this, icon::SCRATCH_QUERY))
+                    .child(name_label(label))
                     .children(context_label(profile, this))
                     .children(transaction_dot(profile, tab))
                     .child(
-                        div()
-                            .opacity(0.)
-                            .group_hover(group, |style| style.opacity(1.))
-                            .child(
-                                icon_button(
-                                    SharedString::from(format!("close-unsaved-query-{pid}-{id}")),
-                                    icon::CLOSE,
-                                    Tone::Quiet,
-                                    Control::Inline,
-                                    t,
-                                )
-                                .tooltip("Close tab")
-                                .on_click(move |_, window, cx| {
-                                    // Or the chip underneath activates the tab
-                                    // this just closed, in the same click.
-                                    cx.stop_propagation();
-                                    _ = close_workspace.update(cx, |workspace, cx| {
-                                        workspace.close_chip(index, this, window, cx);
-                                    });
-                                }),
-                            ),
+                        close_slot(active, &group).child(
+                            icon_button(
+                                SharedString::from(format!("close-unsaved-query-{pid}-{id}")),
+                                icon::CLOSE,
+                                Tone::Quiet,
+                                Control::Inline,
+                                t,
+                            )
+                            .tooltip("Close tab")
+                            .on_click(move |_, window, cx| {
+                                // Or the chip underneath activates the tab
+                                // this just closed, in the same click.
+                                cx.stop_propagation();
+                                _ = close_workspace.update(cx, |workspace, cx| {
+                                    workspace.close_chip(index, this, window, cx);
+                                });
+                            }),
+                        ),
                     )
                     // The first click of a double click has brought it forward,
                     // so the name is taken for the tab in front.
@@ -4995,22 +5191,21 @@ fn render_tab_strip(
             let open_workspace = workspace.clone();
             let close_workspace = workspace.clone();
             let dirty = tab.dirty;
+            let active = active_is(this);
             Some(
-                chip(active_is(this), tint)
+                chip(active, &group)
                     .id(SharedString::from(format!("file-tab-{pid}-{id}")))
                     .debug_selector({
                         let name = chip_selector("", pid, this);
                         move || name
                     })
-                    .group(group.clone())
-                    .px(px(layout::SPACE_SM))
+                    .child(rail_of(this, &group))
                     .tooltip({
                         let path = path.display().to_string();
                         move |window, cx| Tooltip::new(path.clone()).build(window, cx)
                     })
-                    .children(leading(this))
-                    .child(row_icon(
-                        t,
+                    .child(icon_of(
+                        this,
                         saved_query_icon(profile.config.engine().syntax()),
                     ))
                     .child(name_label(crate::explorer::file_label(
@@ -5028,33 +5223,30 @@ fn render_tab_strip(
                         // goes, and gives way to it under the pointer.
                         div()
                             .relative()
+                            .flex_shrink_0()
+                            .ml_auto()
                             .child(
-                                div()
-                                    .opacity(0.)
-                                    .group_hover(group.clone(), |style| style.opacity(1.))
-                                    .child(
-                                        icon_button(
-                                            SharedString::from(format!(
-                                                "close-file-tab-{pid}-{id}"
-                                            )),
-                                            icon::CLOSE,
-                                            Tone::Quiet,
-                                            Control::Inline,
-                                            t,
-                                        )
-                                        .tooltip("Close tab")
-                                        .on_click(
-                                            move |_, window, cx| {
-                                                // Or the chip underneath activates
-                                                // the tab this just closed, in the
-                                                // same click.
-                                                cx.stop_propagation();
-                                                _ = close_workspace.update(cx, |workspace, cx| {
-                                                    workspace.close_chip(index, this, window, cx);
-                                                });
-                                            },
-                                        ),
+                                close_slot(active && !dirty, &group).child(
+                                    icon_button(
+                                        SharedString::from(format!("close-file-tab-{pid}-{id}")),
+                                        icon::CLOSE,
+                                        Tone::Quiet,
+                                        Control::Inline,
+                                        t,
+                                    )
+                                    .tooltip("Close tab")
+                                    .on_click(
+                                        move |_, window, cx| {
+                                            // Or the chip underneath activates
+                                            // the tab this just closed, in the
+                                            // same click.
+                                            cx.stop_propagation();
+                                            _ = close_workspace.update(cx, |workspace, cx| {
+                                                workspace.close_chip(index, this, window, cx);
+                                            });
+                                        },
                                     ),
+                                ),
                             )
                             .when(dirty, |slot| {
                                 slot.child(
@@ -5089,17 +5281,16 @@ fn render_tab_strip(
             let group = format!("object-tab-{pid}-{id}");
             let open_workspace = workspace.clone();
             let close_workspace = workspace.clone();
-            chip(active_is(this), tint)
+            let active = active_is(this);
+            chip(active, &group)
                 .id(SharedString::from(format!("object-tab-{pid}-{id}")))
                 .debug_selector({
                     let name = chip_selector("", pid, this);
                     move || name
                 })
-                .group(group.clone())
-                .px(px(layout::SPACE_SM))
-                .children(leading(this))
-                .child(row_icon(
-                    t,
+                .child(rail_of(this, &group))
+                .child(icon_of(
+                    this,
                     match object.body {
                         ObjectBody::Structure { .. } => icon::STRUCTURE,
                         ObjectBody::Diagram { .. } => icon::DIAGRAM,
@@ -5111,12 +5302,14 @@ fn render_tab_strip(
                 // One relation can have as many tabs as it has filters (spec §6.3),
                 // so a strip that labelled them all `customers` would cost a click
                 // each to tell apart. Bounded and ellipsized: a filter can be long.
+                // Muted text in the editor's face rather than a pill: a pill in
+                // a tab would read as a control inside it. Not faint, which is
+                // under any floor in some light themes at this size.
                 .children((!object.filter().is_empty()).then(|| {
                     div()
                         .max_w(px(120.))
-                        .px(px(layout::SPACE_XS))
-                        .rounded(px(layout::RADIUS_CONTROL))
-                        .bg(t.element_active)
+                        .min_w_0()
+                        .font_family(code.clone())
                         .text_size(px(layout::chrome(layout::TEXT_XS)))
                         .text_color(t.text_muted)
                         .overflow_hidden()
@@ -5126,27 +5319,24 @@ fn render_tab_strip(
                 }))
                 .children(context_label(profile, this))
                 .child(
-                    div()
-                        .opacity(0.)
-                        .group_hover(group, |style| style.opacity(1.))
-                        .child(
-                            icon_button(
-                                SharedString::from(format!("close-object-{pid}-{id}")),
-                                icon::CLOSE,
-                                Tone::Quiet,
-                                Control::Inline,
-                                t,
-                            )
-                            .tooltip("Close tab")
-                            .on_click(move |_, window, cx| {
-                                // Or the chip underneath activates the tab
-                                // this just closed, in the same click.
-                                cx.stop_propagation();
-                                _ = close_workspace.update(cx, |workspace, cx| {
-                                    workspace.close_chip(index, this, window, cx);
-                                });
-                            }),
-                        ),
+                    close_slot(active, &group).child(
+                        icon_button(
+                            SharedString::from(format!("close-object-{pid}-{id}")),
+                            icon::CLOSE,
+                            Tone::Quiet,
+                            Control::Inline,
+                            t,
+                        )
+                        .tooltip("Close tab")
+                        .on_click(move |_, window, cx| {
+                            // Or the chip underneath activates the tab
+                            // this just closed, in the same click.
+                            cx.stop_propagation();
+                            _ = close_workspace.update(cx, |workspace, cx| {
+                                workspace.close_chip(index, this, window, cx);
+                            });
+                        }),
+                    ),
                 )
                 .on_click(move |_, window, cx| {
                     _ = open_workspace.update(cx, |workspace, cx| {
@@ -5187,6 +5377,7 @@ fn render_tab_strip(
     let new_workspace = workspace.clone();
 
     div()
+        .relative()
         .h(px(layout::chrome(layout::TAB_HEIGHT)))
         .w_full()
         .flex_shrink_0()
@@ -5195,18 +5386,28 @@ fn render_tab_strip(
         .gap(px(layout::SPACE_SM))
         .px(px(layout::SPACE_SM))
         // Between the tabs and whatever is under them: the editor, the
-        // filters, or the Structure bar.
-        .border_b_1()
-        .border_color(t.border)
+        // filters, or the Structure bar. Drawn under the tabs rather than as
+        // the strip's border, which the scrolling tabs would be clipped above,
+        // so the rail in front can lie over it.
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .h(px(1.))
+                .bg(t.border),
+        )
         .text_size(px(layout::chrome(layout::TEXT_SM)))
         .child(
             div()
                 .id("query-tabs-scroll")
                 .flex_1()
                 .min_w_0()
+                .h_full()
                 .flex()
                 .items_center()
-                .gap(px(layout::SPACE_SM))
+                .gap(px(layout::SPACE_XS / 2.))
                 .overflow_x_scroll()
                 .smooth_scroll(&smooth("tab-strip", cx))
                 .on_drag_move::<DragTab>({
