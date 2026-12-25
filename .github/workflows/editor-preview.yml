@@ -18,7 +18,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh run download 51857223666 --repo vicenterusso/dbdelve --name dbdelve-linux-x86_64
+          gh run download 51859144878 --repo vicenterusso/dbdelve --name dbdelve-linux-x86_64
           mkdir app
           tar -xzf dbdelve-*.tar.gz -C app --strip-components=1
       - name: Headless display
@@ -36,7 +36,7 @@ jobs:
           export HOME="$RUNNER_TEMP/test" XDG_DATA_HOME="$RUNNER_TEMP/data" XDG_CONFIG_HOME="$RUNNER_TEMP/config" XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg"
           mkdir -pm700 "$HOME" "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME/dbdelve-dev"
           db="$RUNNER_TEMP/orders.sqlite"
-          sqlite3 "$db" <<'SQL'
+          cat > "$RUNNER_TEMP/sales.sql" <<'SQL'
           CREATE TABLE orders(id INTEGER PRIMARY KEY, customer TEXT, amount INTEGER, status TEXT);
           INSERT INTO orders VALUES
               (1001, 'Avery', 180, 'Paid'),
@@ -45,6 +45,7 @@ jobs:
               (1004, 'Drew', 120, 'Paid'),
               (1005, 'Ellis', 270, 'Pending');
           SQL
+          sqlite3 "$db" < "$RUNNER_TEMP/sales.sql"
           cat > "$XDG_DATA_HOME/dbdelve-dev/profiles.toml" <<PROFILE
           active = "sales"
           [settings]
@@ -63,15 +64,19 @@ jobs:
           path = "$db"
           mode = "read-write"
           PROFILE
-          ./app/dbdelve > "$RUNNER_TEMP/app.log" 2>&1 &
-          pid=$!
-          trap 'kill "$pid" 2>/dev/null || true; tail -20 "$RUNNER_TEMP/app.log"' EXIT
-          sleep 6
-          xwininfo -root -tree
-          win=$(xdotool search --onlyvisible --name '.' | head -1)
-          xdotool windowmove "$win" 0 0 windowsize "$win" 1480 960 windowfocus "$win"
-          xdotool mousemove 1400 855
-          sleep 1
+          cp "$XDG_DATA_HOME/dbdelve-dev/profiles.toml" "$RUNNER_TEMP/sales.toml"
+          start_app() {
+            ./app/dbdelve > "$RUNNER_TEMP/app.log" 2>&1 &
+            pid=$!
+            trap 'kill "$pid" 2>/dev/null || true; tail -20 "$RUNNER_TEMP/app.log"' EXIT
+            sleep 6
+            xwininfo -root -tree
+            win=$(xdotool search --onlyvisible --name '.' | head -1)
+            xdotool windowmove "$win" 0 0 windowsize "$win" 1480 960 windowfocus "$win"
+            xdotool mousemove 1400 855
+            sleep 1
+          }
+          start_app
           shot() { import -window root "shots/$1.png"; }
           paste() {
             printf '%s' "$1" | xclip -selection clipboard
@@ -154,6 +159,50 @@ jobs:
           sleep 1.2
           shot deleted
           test "$(sqlite3 "$db" "SELECT count(*) FROM orders WHERE id=1006")" = 0
+          finish_app() {
+            kill "$pid"
+            wait "$pid" || true
+            trap - EXIT
+          }
+          check_update() {
+            paste "$update;"
+            xdotool mousemove 380 108 click 1 mousemove 1400 855
+            sleep 0.5
+            shot "$1-ready"
+            xdotool key ctrl+Return
+            sleep 1.5
+            shot "$1-updated"
+          }
+          finish_app
+          export XDG_DATA_HOME="$RUNNER_TEMP/duck"
+          mkdir -p "$XDG_DATA_HOME/dbdelve-dev"
+          sed -e 's/engine = "sqlite"/engine = "duckdb"/' -e 's/^path = .*/path = ":memory:"/' -e 's/mode = "read-write"/mode = "full"/' "$RUNNER_TEMP/sales.toml" > "$XDG_DATA_HOME/dbdelve-dev/profiles.toml"
+          start_app
+          paste "CREATE TABLE orders AS SELECT * FROM (VALUES
+              (1001, 'Avery', 180, 'Paid'),
+              (1002, 'Blake', 240, 'Pending'),
+              (1003, 'Casey', 320, 'Pending'),
+              (1004, 'Drew', 120, 'Paid'),
+              (1005, 'Ellis', 270, 'Pending')
+          ) AS sales(id, customer, amount, status);"
+          xdotool key ctrl+Return
+          sleep 1.5
+          shot duckdb-table
+          check_update duckdb
+          finish_app
+          export XDG_DATA_HOME="$RUNNER_TEMP/postgres"
+          mkdir -p "$XDG_DATA_HOME/dbdelve-dev"
+          sed '/^active = /d; /^\[\[profiles\]\]/,$d' "$RUNNER_TEMP/sales.toml" > "$XDG_DATA_HOME/dbdelve-dev/profiles.toml"
+          export PATH="$(pg_config --bindir):$PATH"
+          export PGHOST="$XDG_RUNTIME_DIR" PGDATABASE=postgres PGUSER="$(id -un)" PGSSLMODE=disable
+          initdb -D "$RUNNER_TEMP/cluster" --auth-local=peer --auth-host=reject
+          pg_ctl -D "$RUNNER_TEMP/cluster" -l "$RUNNER_TEMP/pg.log" -o "-c listen_addresses='' -k $PGHOST" -w start
+          psql -v ON_ERROR_STOP=1 -f "$RUNNER_TEMP/sales.sql"
+          start_app
+          check_update postgres
+          test "$(psql -Atc "SELECT count(*) FROM orders WHERE status='Paid'")" = 5
+          finish_app
+          pg_ctl -D "$RUNNER_TEMP/cluster" -w stop
           UI
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
