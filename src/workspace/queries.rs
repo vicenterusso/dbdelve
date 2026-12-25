@@ -675,6 +675,7 @@ impl Workspace {
         let Tab::Query(id) = tab else {
             return;
         };
+        let engine = self.engine();
         let done = statements
             .iter()
             .map(|range| Finished {
