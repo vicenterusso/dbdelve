@@ -5732,7 +5732,17 @@ pub(crate) fn name_at(
         1 + before.bytes().filter(|byte| *byte == b'\n').count() as u64,
         1 + before.rsplit('\n').next()?.chars().count() as u64,
     );
-    let parsed = SqlParser::parse_sql(dialect.as_ref(), statement).ok()?;
+    // sqlparser accepts :name but not ${name}. Keep every span at its
+    // original offset when looking up a link, even after a parameter.
+    let mut lookup = Cow::Borrowed(statement);
+    if statement.contains("${") {
+        for (span, name) in parameters(engine, statement) {
+            if statement[span.clone()].starts_with('$') {
+                lookup.to_mut().replace_range(span, &format!(":{name}  "));
+            }
+        }
+    }
+    let parsed = SqlParser::parse_sql(dialect.as_ref(), &lookup).ok()?;
     let mut visitor = RelationAt {
         at,
         postgres: engine.spec().sql.parser_dialect == ParserDialect::PostgreSql,
@@ -16509,6 +16519,24 @@ mod tests {
             .map(|part| (part.value, part.quoted))
             .collect();
         Some((sql[range].to_string(), parts))
+    }
+
+    #[test]
+    fn relation_links_keep_their_offsets_across_query_parameters() {
+        for engine in [Engine::Sqlite, Engine::Postgres] {
+            let sql = "SELECT ${label}, city FROM ord|ers WHERE city = :city AND amount >= ${min}";
+            assert_eq!(
+                name_at_caret(engine, sql),
+                Some(("orders".into(), vec![("orders".into(), false)]))
+            );
+            assert_eq!(
+                name_at_caret(
+                    engine,
+                    "WITH orders AS (SELECT ${id}) SELECT * FROM ord|ers"
+                ),
+                None
+            );
+        }
     }
 
     #[test]

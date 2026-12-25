@@ -8734,6 +8734,36 @@ fn run_asks_only_for_the_parameters_of_the_inner_query(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn queued_statements_keep_the_parameter_values_and_each_result(cx: &mut TestAppContext) {
+    store::tests::with_home(|| {
+        let (workspace, cx) = launch_on_a_writable_t(cx);
+        cx.executor().allow_parking();
+        let sql = "INSERT INTO t VALUES (:id); SELECT id FROM t WHERE id = :id";
+        cx.simulate_input(sql);
+        cx.simulate_keystrokes("secondary-a secondary-enter");
+        settle(cx);
+        settle(cx);
+        assert_eq!(front_dialog(&workspace, cx), Some("parameters"));
+        cx.simulate_input("42");
+        press(cx, "enter");
+        settle(cx);
+
+        assert_eq!(buffer(&workspace, cx), sql);
+        query_tab(&workspace, cx, |tab, _, _| {
+            let done = &tab.queue.as_ref().expect("two results").done;
+            assert_eq!(done.len(), 2);
+            assert_eq!(done[0].sql, "INSERT INTO t VALUES (42)");
+            assert_eq!(done[1].sql, "SELECT id FROM t WHERE id = 42");
+            assert!(matches!(
+                done[1].state,
+                QueryState::Complete { rows: 1, .. }
+            ));
+        });
+        quit(workspace, cx);
+    });
+}
+
+#[gpui::test]
 fn a_selection_failing_part_way_says_what_it_already_committed(cx: &mut TestAppContext) {
     store::tests::with_home(|| {
         let (workspace, cx) = launch_on_sqlite_holding(cx, "CREATE TABLE t (a INTEGER);");
