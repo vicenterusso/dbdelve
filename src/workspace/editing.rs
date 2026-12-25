@@ -1228,13 +1228,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.has_revertible_cell(cx) {
+            return;
+        }
         let Some(profile) = self.profile() else {
             return;
         };
         let tab = profile.session.active;
-        if profile.session.shows_key_tree(tab) || !profile.session.may_stage_into(tab) {
-            return;
-        }
         let Some(results) = profile.session.active_results().cloned() else {
             return;
         };
