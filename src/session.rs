@@ -3820,6 +3820,7 @@ struct EditorRanges {
     text: Rope,
     runs: sql::RunBuffer,
     ends: Vec<usize>,
+    returning: Option<(Range<usize>, Option<sql::ReturningEdit>)>,
 }
 
 struct RunFrame {
@@ -4758,11 +4759,7 @@ impl QueryTab {
         }
     }
 
-    pub(crate) fn run_ranges(
-        &self,
-        engine: Engine,
-        cx: &App,
-    ) -> (Option<Range<usize>>, Vec<usize>) {
+    fn editor_ranges(&self, engine: Engine, cx: &App) -> std::cell::RefMut<'_, EditorRanges> {
         let editor = self.editor.read(cx);
         let mut ranges = self.frame.ranges.borrow_mut();
         if ranges
@@ -4771,19 +4768,54 @@ impl QueryTab {
         {
             *ranges = None;
         }
-        let cached = ranges.get_or_insert_with(|| {
-            let text = editor.text().clone();
-            let sql = text.to_string();
-            EditorRanges {
-                text,
-                runs: sql::RunBuffer::new(engine, &sql),
-                ends: sql::implied_ends(engine, &sql),
-            }
-        });
+        std::cell::RefMut::map(ranges, |cache| {
+            cache.get_or_insert_with(|| {
+                let text = editor.text().clone();
+                let sql = text.to_string();
+                EditorRanges {
+                    text,
+                    runs: sql::RunBuffer::new(engine, &sql),
+                    ends: sql::implied_ends(engine, &sql),
+                    returning: None,
+                }
+            })
+        })
+    }
+
+    pub(crate) fn run_ranges(
+        &self,
+        engine: Engine,
+        cx: &App,
+    ) -> (Option<Range<usize>>, Vec<usize>) {
+        let cached = self.editor_ranges(engine, cx);
         (
-            run_span(&cached.runs, editor.selected_range()),
+            run_span(&cached.runs, self.editor.read(cx).selected_range()),
             cached.ends.clone(),
         )
+    }
+
+    /// The toolbar and the click use the same parse. Moving around within
+    /// one statement doesn't ask the dialect parser about it again.
+    pub(crate) fn returning_edit(&self, target: Target, cx: &App) -> Option<sql::ReturningEdit> {
+        if !target.returns_written_rows() {
+            return None;
+        }
+        let mut cached = self.editor_ranges(target.engine, cx);
+        let statement = cached
+            .runs
+            .whole_statement(self.editor.read(cx).selected_range())?;
+        if let Some((seen, edit)) = &cached.returning
+            && *seen == statement
+        {
+            return edit.clone();
+        }
+        let sql = cached.text.slice(statement.clone()).to_string();
+        let edit = sql::returning_edit(target.engine, &sql).map(|mut edit| {
+            edit.range = statement.start + edit.range.start..statement.start + edit.range.end;
+            edit
+        });
+        cached.returning = Some((statement, edit.clone()));
+        edit
     }
 
     pub(crate) fn paint_frame(&self, decorations: Vec<RangeDecoration>, cx: &mut App) {

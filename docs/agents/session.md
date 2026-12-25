@@ -1178,6 +1178,13 @@ The shape a change to the main pane has to fit (`session.rs`, with the
   band down the buffer's edge, red once only Roll back can end it. No clock
   of how long it has been open: that would redraw every second for as long as
   it stays open, the repeating-animation hazard in `AGENTS.md`.
+- **Return rows** toggles a visible `RETURNING *` on one complete
+  INSERT, UPDATE or DELETE in the query editor. PostgreSQL, SQLite and
+  DuckDB's built-in targets support it. `RunBuffer::whole_statement`
+  rejects partial selections and batches. `sql::returning_edit` checks
+  both parses and preserves comments and custom projections. Only a
+  separate Run sends the buffer. Keep the resulting grid read-only since
+  refreshing it by replaying its statement would repeat the write.
 - **A statement that ran leaves its time after it** (`views::run_marks`): a
   ✓ with the time and the rows, or a ✗ with the error's first line, past
   the end of the line it ends on, one per statement of a queue. Where the

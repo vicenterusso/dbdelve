@@ -437,6 +437,35 @@ impl Workspace {
         }
     }
 
+    /// Only edit the visible SQL. Run will read it back through the normal
+    /// parameter, mode and confirmation path if the user chooses to send it.
+    pub(crate) fn toggle_returning(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.import_covers() {
+            return;
+        }
+        let Some(profile) = self.profile() else {
+            return;
+        };
+        let Some(tab) = profile.session.active_query_tab() else {
+            return;
+        };
+        if profile.session.running(Tab::Query(tab.id)) {
+            return;
+        }
+        let Some(edit) = tab.returning_edit(profile.config.target(), cx) else {
+            return;
+        };
+        tab.editor.clone().update(cx, |editor, cx| {
+            let selection = editor.selected_range();
+            let after = selection.end.saturating_sub(edit.range.len()) + edit.replacement.len();
+            replace_range(editor, edit.range, edit.replacement, window, cx);
+            if !selection.is_empty() {
+                editor.set_selected_range(selection.start..after, cx);
+            }
+            editor.focus(window, cx);
+        });
+    }
+
     pub(crate) fn run_query(&mut self, _: &RunQuery, window: &mut Window, cx: &mut Context<Self>) {
         // Taken first, so values meant for this run never reach a later one.
         let parameters = self.parameters_given.take();
@@ -3675,12 +3704,21 @@ impl Workspace {
                                 // table like any select, but applying an edit
                                 // re-runs the statement behind the grid to
                                 // reload it -- which would repeat the write.
+                                let mut returned_rows = None;
                                 if typed.is_some()
                                     || statement.as_deref().is_some_and(|statement| {
                                         !sql::rerunnable(engine, statement)
                                     })
                                 {
                                     result.edit = None;
+                                    if result.has_grid() && target.returns_written_rows() {
+                                        returned_rows = sql::returned_rows(engine, ran);
+                                        if returned_rows.is_some() {
+                                            result.read_only_reason = Some(
+                                                "Editing this result would repeat the write.".into(),
+                                            );
+                                        }
+                                    }
                                 }
                                 // A typed `EXPLAIN`'s rows land as any result's
                                 // do, for copying and export, and are drawn as
@@ -3724,6 +3762,7 @@ impl Workspace {
                                         .with_client_sort(client_keys.as_deref())
                                         .with_layout(&carried_names, &carried_widths)
                                         .with_column_view(&column_view);
+                                    table.delegate_mut().returned_rows = returned_rows;
                                     table.delegate_mut().set_row_washes(row_washes);
                                     table.delegate_mut().set_row_deletes(deletes);
                                     // Streamed rows are the finished result's

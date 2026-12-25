@@ -6122,6 +6122,25 @@ fn render_query_toolbar(
         .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleResults), cx))
     });
 
+    let returned = session.active_query_tab().and_then(|tab| {
+        if tab.results_hidden || tab.messages_shown() || tab.plan_shown().is_some() {
+            return None;
+        }
+        let (state, results) = tab.shown();
+        let label = results.read(cx).delegate().returned_rows?;
+        matches!(state, QueryState::Complete { .. }).then(|| {
+            div()
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(layout::SPACE_XS))
+                .whitespace_nowrap()
+                .debug_selector(|| "returned-rows".into())
+                .child(icon(icon::LOCK).size(px(layout::chrome(layout::ICON_SIZE))))
+                .child(format!("{label} · Read-only"))
+        })
+    });
+
     // What this bar holds is about the results under it; what is about the
     // buffer is on the run bar over it.
     control_row()
@@ -6133,6 +6152,7 @@ fn render_query_toolbar(
         .border_color(t.border)
         .text_size(px(layout::chrome(layout::TEXT_SM)))
         .children(results_toggle)
+        .children(returned)
         .children(plan_toggle)
         .children(result_view_tabs(session, cx))
         .child(div().flex_1())
@@ -6216,6 +6236,29 @@ fn render_run_bar(
                 workspace.run_query(&RunQuery, window, cx);
             }
         }));
+    let returning = tab.returning_edit(profile.config.target(), cx).map(|edit| {
+        let enabled = !edit.range.is_empty();
+        icon_label_button(
+            "return-rows",
+            if enabled { icon::CHECK } else { icon::PLUS },
+            "Return rows",
+            if enabled { Tone::Primary } else { Tone::Quiet },
+            Control::Compact,
+            t,
+        )
+        .debug_selector(move || format!("return-rows-{id}"))
+        .disabled(profile.session.running(Tab::Query(id)))
+        .tooltip(if enabled {
+            "Remove RETURNING * from the editor"
+        } else {
+            "Add RETURNING * to the editor, then Run to see the affected rows"
+        })
+        .on_click(cx.listener(move |workspace, _, window, cx| {
+            if owns_buffer(workspace) {
+                workspace.toggle_returning(window, cx);
+            }
+        }))
+    });
     let tools = div()
         .id("query-tools")
         .min_w_0()
@@ -6223,6 +6266,7 @@ fn render_run_bar(
         .flex()
         .items_center()
         .gap(px(layout::SPACE_SM))
+        .children(returning)
         // Beside Run, because it asks about the same statement Run would run.
         // A menu rather than a button: the two modes differ by whether the
         // statement is executed, and a single button would have to pick one of

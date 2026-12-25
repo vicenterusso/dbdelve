@@ -404,6 +404,9 @@ pub enum Picked {
 }
 
 pub struct ResultGrid {
+    /// An editor write's own answer. Kept on its grid so switching between
+    /// results does not label another statement's rows.
+    pub(crate) returned_rows: Option<&'static str>,
     /// Which rows sit at which index: new with every grid and every reorder,
     /// so whatever holds a row by its index can tell it now names another.
     rows_id: u64,
@@ -908,6 +911,7 @@ impl ResultGrid {
             .collect();
 
         let mut grid = Self {
+            returned_rows: None,
             rows_id: next_rows_id(),
             replaced: 0,
             view: (0..result.columns.len()).collect(),
