@@ -889,6 +889,24 @@ impl RunStatus {
     }
 }
 
+/// A full selection can include whitespace and the terminator that the
+/// caret's outline omits. Dropping the selection should keep its color.
+fn same_run(text: &Rope, a: &std::ops::Range<usize>, b: &std::ops::Range<usize>) -> bool {
+    if a == b {
+        return true;
+    }
+    if a.is_empty() || b.is_empty() || a.end <= b.start || b.end <= a.start {
+        return false;
+    }
+    let before = a.start.min(b.start)..a.start.max(b.start);
+    let after = a.end.min(b.end)..a.end.max(b.end);
+    text.slice(before).chars().all(char::is_whitespace)
+        && text
+            .slice(after)
+            .chars()
+            .all(|c| c == ';' || c.is_whitespace())
+}
+
 /// An exact selection normally needs no outline. Once sent, it deserves
 /// the same feedback as a statement picked by the caret. A different target
 /// must never inherit the color of a previous run.
@@ -900,16 +918,20 @@ fn paint_run_frame(
     cx: &mut App,
 ) {
     let t = *theme(cx);
-    let selected = tab.editor.read(cx).selected_range();
+    let editor = tab.editor.read(cx);
+    let selected = editor.selected_range();
     let target = span.as_ref().unwrap_or(&selected);
     let mut decorations = Vec::new();
-    if let Some(mark) = marks.iter().find(|mark| &mark.span == target) {
+    if let Some(mark) = marks
+        .iter()
+        .find(|mark| same_run(editor.text(), &mark.span, target))
+    {
         let color = mark.status.color(t);
         let mut pulse = 0.;
         if mark.status != RunStatus::Running
             && !cx.reduce_motion()
             && let Some((start, landed)) = tab.landed
-            && start == target.start
+            && start == mark.span.start
         {
             let left = 1. - landed.elapsed().as_secs_f32() / 0.69;
             if left > 0. {
@@ -996,8 +1018,11 @@ fn marks_in(buffer: &Rope, tab: u64, ran: Vec<(usize, usize, &str, &QueryState)>
         .filter_map(|(result, start, sql, state)| {
             // A pulse can repaint many times. Compare the relevant slice
             // without serializing the entire buffer for each frame.
-            let end = start + sql.len();
-            if buffer.try_slice(start..end).ok()? != sql {
+            // This version of Rope checks character boundaries before
+            // length even in try_slice. A restored result can be longer
+            // than the editor now is.
+            let end = start.checked_add(sql.len())?;
+            if end > buffer.len() || buffer.try_slice(start..end).ok()? != sql {
                 return None;
             }
             let (label, error) = match state {
@@ -6824,6 +6849,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn deselecting_a_statement_with_a_terminator_keeps_its_feedback() {
+        let sql = "  SELECT 1; \nSELECT 2";
+        let text = Rope::from_str(sql);
+        let selected = 0..sql.find("SELECT 2").unwrap();
+        let caret = 2..sql.find(';').unwrap();
+        assert!(same_run(&text, &selected, &caret));
+        assert!(same_run(&text, &caret, &selected));
+        assert!(!same_run(&text, &selected, &(2..8)));
+        assert!(!same_run(&text, &selected, &(0..sql.len())));
+    }
+
+    #[test]
     fn a_mark_follows_the_line_its_statement_ends_on_and_leaves_an_edited_one() {
         let buffer = "SELECT a FROM t\nUNION\nSELECT a FROM u; -- both\nSELECT oc FROM t";
         let done = QueryState::Complete {
@@ -6865,14 +6902,19 @@ mod tests {
                 },
             ]
         );
-        assert!(
-            marks_in(
-                &Rope::from_str("SELECT b FROM t"),
-                7,
-                vec![(0, 0, "SELECT a FROM t", &done)]
-            )
-            .is_empty()
-        );
+        for edited in ["SELECT b FROM t", "SELECT", ""] {
+            assert!(
+                marks_in(
+                    &Rope::from_str(edited),
+                    7,
+                    vec![
+                        (0, 0, "SELECT a FROM t", &done),
+                        (1, last, "SELECT oc FROM t", &failed)
+                    ]
+                )
+                .is_empty()
+            );
+        }
     }
 
     #[test]
