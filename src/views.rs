@@ -808,7 +808,7 @@ fn render_query_surface(
         ),
     });
     let marks = run_marks(tab, cx);
-    let (span, ends) = tab.run_ranges(profile.config.engine(), cx);
+    let (span, ends) = tab.run_ranges(cx);
     paint_run_frame(tab, span, &marks, window, cx);
     render_editor_surface(
         // Keyed by the buffer rather than the profile: two query tabs are two
@@ -977,6 +977,7 @@ pub(crate) fn run_marks(tab: &QueryTab, cx: &App) -> Vec<RunMark> {
         .is_none_or(|q| q.awaiting && !q.at_once())
         && let Some((start, sql)) = &tab.ran_from
         && live(&tab.query, &tab.results)
+        && tab.run_boundary_unchanged(cx)
     {
         let index = tab.queue.as_ref().map_or(0, |q| q.done.len());
         ran.push((index, *start, sql.as_str(), &tab.query));
@@ -984,15 +985,21 @@ pub(crate) fn run_marks(tab: &QueryTab, cx: &App) -> Vec<RunMark> {
     if ran.is_empty() {
         return Vec::new();
     }
-    marks_in(&tab.editor.read(cx).value(), tab.id, ran)
+    marks_in(tab.editor.read(cx).text(), tab.id, ran)
 }
 
 /// The longest error a mark spells out; the results pane has the rest.
 const MARK_ERROR_CHARS: usize = 80;
 
-fn marks_in(buffer: &str, tab: u64, ran: Vec<(usize, usize, &str, &QueryState)>) -> Vec<RunMark> {
+fn marks_in(buffer: &Rope, tab: u64, ran: Vec<(usize, usize, &str, &QueryState)>) -> Vec<RunMark> {
     ran.into_iter()
         .filter_map(|(result, start, sql, state)| {
+            // A pulse can repaint many times. Compare the relevant slice
+            // without serializing the entire buffer for each frame.
+            let end = start + sql.len();
+            if buffer.try_slice(start..end).ok()? != sql {
+                return None;
+            }
             let (label, error) = match state {
                 QueryState::Running { .. } => ("Running…".to_string(), None),
                 QueryState::Complete {
@@ -1021,17 +1028,13 @@ fn marks_in(buffer: &str, tab: u64, ran: Vec<(usize, usize, &str, &QueryState)>)
                     }
                     let span = error
                         .position
-                        .and_then(|position| error_span(buffer, start, sql, position))
-                        .map(|(_, span)| span);
+                        .and_then(|position| error_span(sql, 0, sql, position))
+                        .map(|(_, span)| start + span.start..start + span.end);
                     (format!("\u{2717} {label}"), span)
                 }
                 _ => return None,
             };
-            if !buffer.get(start..)?.starts_with(sql) {
-                return None;
-            }
-            let end = start + sql.len();
-            let at = end + buffer[end..].find('\n').unwrap_or(buffer.len() - end);
+            let at = buffer.line_end_offset(buffer.offset_to_point(end).row);
             Some(RunMark {
                 span: start..end,
                 at,
@@ -6127,7 +6130,7 @@ fn render_query_toolbar(
             return None;
         }
         let (state, results) = tab.shown();
-        let label = results.read(cx).delegate().returned_rows?;
+        let label = results.read(cx).delegate().returned_rows.as_ref()?.label;
         matches!(state, QueryState::Complete { .. }).then(|| {
             div()
                 .flex()
@@ -6837,7 +6840,7 @@ mod tests {
         let union = "SELECT a FROM t\nUNION\nSELECT a FROM u";
         let last = buffer.find("SELECT oc").unwrap();
         let marks = marks_in(
-            buffer,
+            &Rope::from_str(buffer),
             7,
             vec![(0, 0, union, &done), (1, last, "SELECT oc FROM t", &failed)],
         );
@@ -6862,7 +6865,14 @@ mod tests {
                 },
             ]
         );
-        assert!(marks_in("SELECT b FROM t", 7, vec![(0, 0, "SELECT a FROM t", &done)]).is_empty());
+        assert!(
+            marks_in(
+                &Rope::from_str("SELECT b FROM t"),
+                7,
+                vec![(0, 0, "SELECT a FROM t", &done)]
+            )
+            .is_empty()
+        );
     }
 
     #[test]

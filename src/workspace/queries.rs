@@ -2664,9 +2664,7 @@ impl Workspace {
                 .profile_mut()
                 .and_then(|profile| profile.session.query_tab_mut(query))
         {
-            let ran = statement.as_ref().or(explained.as_ref());
-            tab.ran_from = tab.sent_from.take().filter(|(_, sent)| Some(sent) == ran);
-            tab.landed = None;
+            tab.mark_sent(statement.as_deref().or(explained.as_deref()), cx);
         }
         // Recorded on the way out rather than on the way back: the history is
         // what the user ran, and a statement that failed is exactly the one
@@ -3712,7 +3710,7 @@ impl Workspace {
                                 {
                                     result.edit = None;
                                     if result.has_grid() && target.returns_written_rows() {
-                                        returned_rows = sql::returned_rows(engine, ran);
+                                        returned_rows = sql::returned_rows(engine, ran, &result.columns);
                                         if returned_rows.is_some() {
                                             result.read_only_reason = Some(
                                                 "Editing this result would repeat the write.".into(),

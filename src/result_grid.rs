@@ -406,7 +406,7 @@ pub enum Picked {
 pub struct ResultGrid {
     /// An editor write's own answer. Kept on its grid so switching between
     /// results does not label another statement's rows.
-    pub(crate) returned_rows: Option<&'static str>,
+    pub(crate) returned_rows: Option<crate::sql::ReturnedRows>,
     /// Which rows sit at which index: new with every grid and every reorder,
     /// so whatever holds a row by its index can tell it now names another.
     rows_id: u64,
@@ -6344,6 +6344,10 @@ impl ResultGrid {
                 *t,
             )
         };
+        let assigned = self
+            .returned_rows
+            .as_ref()
+            .is_some_and(|rows| rows.assigned.contains(&col_ix));
         let numeric = self.is_numeric_column(col_ix);
         // A hue no other wash in the grid has, over them all: the match the
         // ring was sent to stronger than the rest.
@@ -6585,6 +6589,10 @@ impl ResultGrid {
                 (true, _) if unparsed => muted,
                 (true, true) => number,
                 (true, false) => text,
+            })
+            .when(assigned, |cell| cell.bg(palette.success.alpha(0.09)))
+            .when(assigned && cell.is_some(), |cell| {
+                cell.text_color(palette.success)
             })
             .when(deleted, |cell| cell.line_through())
             // Italic so a NULL cannot be mistaken for the four-letter string.

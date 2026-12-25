@@ -3824,13 +3824,15 @@ struct EditorRanges {
 }
 
 struct RunFrame {
+    engine: Engine,
+    whole_run: Option<Range<usize>>,
     collection: RangeDecorationCollection,
     painted: RefCell<Vec<RangeDecoration>>,
     ranges: RefCell<Option<EditorRanges>>,
 }
 
 impl RunFrame {
-    fn new(editor: &Entity<EditorState>, cx: &mut Context<Workspace>) -> Self {
+    fn new(editor: &Entity<EditorState>, engine: Engine, cx: &mut Context<Workspace>) -> Self {
         // The editor has no cursor event. Ignore notifications caused by
         // painting the decorations themselves, scrolling or blinking.
         let mut last = None;
@@ -3844,6 +3846,8 @@ impl RunFrame {
         })
         .detach();
         Self {
+            engine,
+            whole_run: None,
             collection: editor.update(cx, |editor, cx| {
                 editor.create_range_decorations_collection(Vec::new(), cx)
             }),
@@ -4721,7 +4725,7 @@ impl QueryTab {
             }
         })
         .detach();
-        let frame = RunFrame::new(&editor, cx);
+        let frame = RunFrame::new(&editor, engine, cx);
         Self {
             id,
             editor,
@@ -4759,7 +4763,8 @@ impl QueryTab {
         }
     }
 
-    fn editor_ranges(&self, engine: Engine, cx: &App) -> std::cell::RefMut<'_, EditorRanges> {
+    fn editor_ranges(&self, cx: &App) -> std::cell::RefMut<'_, EditorRanges> {
+        let engine = self.frame.engine;
         let editor = self.editor.read(cx);
         let mut ranges = self.frame.ranges.borrow_mut();
         if ranges
@@ -4782,16 +4787,39 @@ impl QueryTab {
         })
     }
 
-    pub(crate) fn run_ranges(
-        &self,
-        engine: Engine,
-        cx: &App,
-    ) -> (Option<Range<usize>>, Vec<usize>) {
-        let cached = self.editor_ranges(engine, cx);
+    pub(crate) fn run_ranges(&self, cx: &App) -> (Option<Range<usize>>, Vec<usize>) {
+        let cached = self.editor_ranges(cx);
         (
             run_span(&cached.runs, self.editor.read(cx).selected_range()),
             cached.ends.clone(),
         )
+    }
+
+    /// Appending a WHERE or RETURNING clause leaves the original bytes
+    /// intact. Remember the boundary too, except for a deliberate fragment.
+    pub(crate) fn mark_sent(&mut self, ran: Option<&str>, cx: &App) {
+        self.ran_from = self
+            .sent_from
+            .take()
+            .filter(|(_, sent)| Some(sent.as_str()) == ran);
+        self.landed = None;
+        self.frame.whole_run = self.ran_from.as_ref().and_then(|(start, sql)| {
+            let span = *start..*start + sql.len();
+            self.editor_ranges(cx)
+                .runs
+                .target(*start..*start)
+                .filter(|range| *range == span)
+        });
+    }
+
+    pub(crate) fn run_boundary_unchanged(&self, cx: &App) -> bool {
+        self.frame.whole_run.as_ref().is_none_or(|span| {
+            self.editor_ranges(cx)
+                .runs
+                .target(span.start..span.start)
+                .as_ref()
+                == Some(span)
+        })
     }
 
     /// The toolbar and the click use the same parse. Moving around within
@@ -4800,7 +4828,7 @@ impl QueryTab {
         if !target.returns_written_rows() {
             return None;
         }
-        let mut cached = self.editor_ranges(target.engine, cx);
+        let mut cached = self.editor_ranges(cx);
         let statement = cached
             .runs
             .whole_statement(self.editor.read(cx).selected_range())?;

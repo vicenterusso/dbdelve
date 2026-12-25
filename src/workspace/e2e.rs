@@ -52330,7 +52330,9 @@ fn return_rows_edits_first_and_run_shows_only_the_rows_the_update_changed(cx: &m
         settle(cx);
         query_tab(&workspace, cx, |tab, _, cx| {
             let grid = tab.results.read(cx).delegate();
-            assert_eq!(grid.returned_rows, Some("Updated rows"));
+            let returned = grid.returned_rows.as_ref().unwrap();
+            assert_eq!(returned.label, "Updated rows");
+            assert_eq!(returned.assigned, [1]);
             let result = grid.result();
             assert!(result.edit.is_none());
             assert_eq!(result.rows.len(), 1);
@@ -52398,23 +52400,26 @@ fn a_run_leaves_its_time_after_the_statement_until_the_statement_is_edited(
         );
         assert_eq!(ran[0].at, "select name from birds".len());
 
-        cx.update(|window, cx| {
-            let editor = workspace
-                .read(cx)
-                .profile()
-                .and_then(|profile| profile.session.active_query_tab())
-                .unwrap()
-                .editor
-                .clone();
-            editor.update(cx, |input, cx| {
-                input.set_value("select id from birds", window, cx)
+        for edited in [
+            "select name from birds WHERE id = 1",
+            "select id from birds",
+        ] {
+            cx.update(|window, cx| {
+                let editor = workspace
+                    .read(cx)
+                    .profile()
+                    .and_then(|profile| profile.session.active_query_tab())
+                    .unwrap()
+                    .editor
+                    .clone();
+                editor.update(cx, |input, cx| input.set_value(edited, window, cx));
             });
-        });
-        settle(cx);
-        assert!(
-            marks(cx).is_empty(),
-            "an edited statement is not the one that ran"
-        );
+            settle(cx);
+            assert!(
+                marks(cx).is_empty(),
+                "{edited} is not the statement that ran"
+            );
+        }
         quit(workspace, cx);
     });
 }

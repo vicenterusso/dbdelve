@@ -1184,7 +1184,9 @@ The shape a change to the main pane has to fit (`session.rs`, with the
   rejects partial selections and batches. `sql::returning_edit` checks
   both parses and preserves comments and custom projections. Only a
   separate Run sends the buffer. Keep the resulting grid read-only since
-  refreshing it by replaying its statement would repeat the write.
+  refreshing it by replaying its statement would repeat the write. For
+  UPDATE with a plain wildcard, tint the SET targets. Their old values
+  are unknown, so the tint cannot establish that a value changed.
 - **A statement that ran leaves its time after it** (`views::run_marks`): a
   ✓ with the time and the rows, or a ✗ with the error's first line, past
   the end of the line it ends on, one per statement of a queue. Where the

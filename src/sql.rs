@@ -5230,30 +5230,87 @@ pub(crate) struct ReturningEdit {
     pub(crate) replacement: &'static str,
 }
 
-fn write_projection(
-    statement: &mut Statement,
-) -> Option<(&'static str, &mut Option<Vec<sqlparser::ast::SelectItem>>)> {
+fn outer_write(statement: &mut Statement) -> Option<&mut Statement> {
     match statement {
-        Statement::Insert(insert) => Some(("Inserted rows", &mut insert.returning)),
-        Statement::Update(update) => Some(("Updated rows", &mut update.returning)),
-        Statement::Delete(delete) => Some(("Deleted rows", &mut delete.returning)),
         Statement::Query(query) => match query.body.as_mut() {
-            SetExpr::Insert(inner) | SetExpr::Update(inner) | SetExpr::Delete(inner) => {
-                write_projection(inner)
-            }
+            SetExpr::Insert(inner) | SetExpr::Update(inner) | SetExpr::Delete(inner) => Some(inner),
             _ => None,
         },
+        _ => Some(statement),
+    }
+}
+
+fn write_projection(
+    statement: &mut Statement,
+) -> Option<&mut Option<Vec<sqlparser::ast::SelectItem>>> {
+    match outer_write(statement)? {
+        Statement::Insert(insert) => Some(&mut insert.returning),
+        Statement::Update(update) => Some(&mut update.returning),
+        Statement::Delete(delete) => Some(&mut delete.returning),
         _ => None,
     }
 }
 
-pub(crate) fn returned_rows(engine: Engine, sql: &str) -> Option<&'static str> {
+#[derive(Debug)]
+pub(crate) struct ReturnedRows {
+    pub(crate) label: &'static str,
+    /// A SET target need not have changed value. Only mark fields we can
+    /// trace directly, never an expression aliased to a target's name.
+    pub(crate) assigned: Vec<usize>,
+}
+
+pub(crate) fn returned_rows(
+    engine: Engine,
+    sql: &str,
+    columns: &[crate::db::Column],
+) -> Option<ReturnedRows> {
+    use sqlparser::ast::{AssignmentTarget, SelectItem};
+
     let mut parsed = SqlParser::parse_sql(dialect(engine)?.as_ref(), sql).ok()?;
     let [statement] = parsed.as_mut_slice() else {
         return None;
     };
-    let (label, projection) = write_projection(statement)?;
-    projection.as_ref().map(|_| label)
+    let projection = write_projection(statement)?.as_deref()?;
+    let all =
+        matches!(projection, [SelectItem::Wildcard(options)] if *options == Default::default());
+    let mut assigned = Vec::new();
+    let label = match outer_write(statement)? {
+        Statement::Insert(_) => "Inserted rows",
+        Statement::Delete(_) => "Deleted rows",
+        Statement::Update(update) => {
+            if all {
+                let postgres = engine.spec().sql.parser_dialect == ParserDialect::PostgreSql;
+                for assignment in &update.assignments {
+                    let names = match &assignment.target {
+                        AssignmentTarget::ColumnName(name) => std::slice::from_ref(name),
+                        AssignmentTarget::Tuple(names) => names.as_slice(),
+                    };
+                    for name in names {
+                        let Some(ident) = name.0.last().and_then(ObjectNamePart::as_ident) else {
+                            continue;
+                        };
+                        let name = if postgres && ident.quote_style.is_none() {
+                            ident.value.to_ascii_lowercase()
+                        } else {
+                            ident.value.clone()
+                        };
+                        if let Some(index) = columns.iter().position(|column| {
+                            if postgres {
+                                column.name == name
+                            } else {
+                                column.name.eq_ignore_ascii_case(&name)
+                            }
+                        }) {
+                            assigned.push(index);
+                        }
+                    }
+                }
+            }
+            "Updated rows"
+        }
+        _ => return None,
+    };
+    Some(ReturnedRows { label, assigned })
 }
 
 /// Place the clause before any trailing comments and terminator. Parse
@@ -5282,7 +5339,7 @@ pub(crate) fn returning_edit(engine: Engine, sql: &str) -> Option<ReturningEdit>
     let [statement] = parsed.as_mut_slice() else {
         return None;
     };
-    let (_, projection) = write_projection(statement)?;
+    let projection = write_projection(statement)?;
     let remove = projection.take().is_some();
     let end = range.end;
     let edit = if remove {
@@ -5305,7 +5362,7 @@ pub(crate) fn returning_edit(engine: Engine, sql: &str) -> Option<ReturningEdit>
     let [changed] = checked.as_mut_slice() else {
         return None;
     };
-    let (_, projection) = write_projection(changed)?;
+    let projection = write_projection(changed)?;
     (projection.take().is_some() != remove && changed == statement).then_some(edit)
 }
 
@@ -12103,13 +12160,35 @@ mod tests {
                 let edit = returning_edit(engine, &sql).expect("a single write");
                 sql.replace_range(edit.range, edit.replacement);
                 assert_eq!(sql, format!("{statement}\nRETURNING * /* keep */; -- note"));
-                assert_eq!(returned_rows(engine, &sql), Some(label));
+                assert_eq!(returned_rows(engine, &sql, &[]).unwrap().label, label);
                 assert!(!rerunnable(engine, &sql));
                 let remove = returning_edit(engine, &sql).expect("toggle off");
                 sql.replace_range(remove.range, remove.replacement);
                 assert_eq!(sql, original);
             }
         }
+    }
+
+    #[test]
+    fn only_highlight_direct_assignments_in_returned_rows() {
+        let columns = ["id", "status", "Status"].map(|name| crate::db::Column {
+            name: name.into(),
+            data_type: None,
+        });
+        let assigned = |sql| {
+            returned_rows(Engine::Postgres, sql, &columns)
+                .unwrap()
+                .assigned
+        };
+        assert_eq!(
+            assigned("UPDATE orders SET STATUS = 'Paid' RETURNING *"),
+            [1]
+        );
+        assert_eq!(
+            assigned(r#"UPDATE orders SET "Status" = 'Paid' RETURNING *"#),
+            [2]
+        );
+        assert!(assigned("UPDATE orders SET status = 'Paid' RETURNING id AS status").is_empty());
     }
 
     #[test]
