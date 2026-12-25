@@ -52306,6 +52306,40 @@ fn a_click_on_a_statements_mark_shows_that_statements_result(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn a_long_run_has_a_clickable_mark_before_its_last_line_is_visible(cx: &mut TestAppContext) {
+    store::tests::with_home(|| {
+        let (workspace, cx) = launch_on_sqlite_holding(cx, BIRDS);
+        cx.executor().allow_parking();
+        let sql = format!(
+            "SELECT\n{}name FROM birds",
+            "    -- another line\n".repeat(120)
+        );
+        run_in_front(&workspace, cx, &sql);
+        cx.dispatch_action(crate::actions::ToggleResults);
+        settle(cx);
+        let (first, cursor) = query_tab(&workspace, cx, |tab, _, cx| {
+            assert!(tab.results_hidden);
+            let marks = crate::views::run_marks(tab, cx);
+            let editor = tab.editor.read(cx);
+            let (first, end) = crate::views::mark_anchors(editor, &marks[0], editor.input_bounds())
+                .expect("the first line is on screen");
+            assert!(end.is_none());
+            (first, editor.cursor())
+        });
+        cx.simulate_click(
+            gpui::point(first.right() + gpui::px(40.), first.center().y),
+            gpui::Modifiers::default(),
+        );
+        settle(cx);
+        query_tab(&workspace, cx, |tab, _, cx| {
+            assert!(!tab.results_hidden);
+            assert_eq!(tab.editor.read(cx).cursor(), cursor);
+        });
+        quit(workspace, cx);
+    });
+}
+
+#[gpui::test]
 fn a_run_leaves_its_time_after_the_statement_until_the_statement_is_edited(
     cx: &mut TestAppContext,
 ) {
@@ -52320,7 +52354,11 @@ fn a_run_leaves_its_time_after_the_statement_until_the_statement_is_edited(
         };
         let ran = marks(cx);
         assert_eq!(ran.len(), 1, "{ran:?}");
-        assert!(ran[0].ok && ran[0].label.starts_with('\u{2713}'), "{ran:?}");
+        assert!(
+            ran[0].status == crate::views::RunStatus::Success
+                && ran[0].label.starts_with('\u{2713}'),
+            "{ran:?}"
+        );
         assert_eq!(ran[0].at, "select name from birds".len());
 
         cx.update(|window, cx| {

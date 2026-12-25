@@ -34,8 +34,8 @@ use gpui_component::{
     button::Button,
     highlighter::{HighlightTheme, SyntaxHighlighter},
     input::{
-        self, Editor, EditorMode, EditorState, Input, InputModeKind, InputState, Rope, Textarea,
-        TextareaState,
+        self, Editor, EditorMode, EditorState, Input, InputModeKind, InputState, RangeDecoration,
+        RangeDecorationStyle, Rope, Textarea, TextareaState,
     },
     menu::{DropdownMenu, PopupMenuItem},
     resizable::{ResizableState, h_resizable, resizable_panel, v_resizable},
@@ -807,6 +807,9 @@ fn render_query_surface(
             cx,
         ),
     });
+    let marks = run_marks(tab, cx);
+    let (span, ends) = tab.run_ranges(profile.config.engine(), cx);
+    paint_run_frame(tab, span, &marks, window, cx);
     render_editor_surface(
         // Keyed by the buffer rather than the profile: two query tabs are two
         // splits, and sharing one id would carry the first one's drag position
@@ -859,10 +862,7 @@ fn render_query_surface(
             },
         ),
         transaction_state(profile, tab).map(|state| state.color().swatch()),
-        (
-            run_marks(tab, cx),
-            tab.implied_ends(profile.config.engine(), cx),
-        ),
+        (marks, ends),
         if row_panel.is_some() {
             bottom
         } else {
@@ -872,14 +872,80 @@ fn render_query_surface(
     )
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RunStatus {
+    Running,
+    Success,
+    Failure,
+}
+
+impl RunStatus {
+    fn color(self, t: Theme) -> Hsla {
+        Hsla::from(match self {
+            Self::Running => ConnectionColor::Orange.ink(t),
+            Self::Success => t.success,
+            Self::Failure => t.danger,
+        })
+    }
+}
+
+/// An exact selection normally needs no outline. Once sent, it deserves
+/// the same feedback as a statement picked by the caret. A different target
+/// must never inherit the color of a previous run.
+fn paint_run_frame(
+    tab: &QueryTab,
+    span: Option<std::ops::Range<usize>>,
+    marks: &[RunMark],
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let t = *theme(cx);
+    let selected = tab.editor.read(cx).selected_range();
+    let target = span.as_ref().unwrap_or(&selected);
+    let mut decorations = Vec::new();
+    if let Some(mark) = marks.iter().find(|mark| &mark.span == target) {
+        let color = mark.status.color(t);
+        let mut pulse = 0.;
+        if mark.status != RunStatus::Running
+            && !cx.reduce_motion()
+            && let Some((start, landed)) = tab.landed
+            && start == target.start
+        {
+            let left = 1. - landed.elapsed().as_secs_f32() / 0.69;
+            if left > 0. {
+                pulse = (left * left * 32.).round() / 32.;
+                window.request_animation_frame();
+            }
+        }
+        decorations.push(
+            RangeDecoration::new(target.clone())
+                .with_style(RangeDecorationStyle::Fill)
+                .with_color(color.opacity(0.045 + 0.12 * pulse)),
+        );
+        decorations.push(
+            RangeDecoration::new(target.clone())
+                .with_style(RangeDecorationStyle::Frame)
+                .with_color(color.opacity(0.83 + 0.17 * pulse)),
+        );
+    } else if let Some(span) = span {
+        decorations.push(
+            RangeDecoration::new(span)
+                .with_style(RangeDecorationStyle::Frame)
+                .with_color(Hsla::from(t.accent).opacity(0.7)),
+        );
+    }
+    tab.paint_frame(decorations, cx);
+}
+
 /// How a statement that ran from the buffer went, drawn after the end of the
 /// line it ends on.
 #[derive(Debug, PartialEq)]
 pub(crate) struct RunMark {
+    pub(crate) span: std::ops::Range<usize>,
     /// The end of that line, as a byte offset into the buffer.
     pub(crate) at: usize,
     pub(crate) label: SharedString,
-    pub(crate) ok: bool,
+    pub(crate) status: RunStatus,
     /// Where in the buffer a failure's error points, underlined.
     pub(crate) error: Option<std::ops::Range<usize>>,
     /// The tab and the result a click on the mark shows: the queue's chip
@@ -892,30 +958,29 @@ pub(crate) struct RunMark {
 /// ran, so an edited statement loses its mark, and never over a snapshot,
 /// which knows neither how long its statement took nor that it ran now.
 pub(crate) fn run_marks(tab: &QueryTab, cx: &App) -> Vec<RunMark> {
-    let captured =
-        |grid: &Entity<TableState<ResultGrid>>| grid.read(cx).delegate().captured().is_some();
-    let ran: Vec<(usize, usize, &str, &QueryState)> = match &tab.queue {
-        Some(queue) => queue
-            .done
-            .iter()
-            .enumerate()
-            .filter(|(_, finished)| !captured(&finished.grid))
-            .map(|(index, finished)| {
-                (
-                    index,
-                    finished.start,
-                    finished.sql.as_str(),
-                    &finished.state,
-                )
-            })
-            .collect(),
-        None => tab
-            .ran_from
-            .iter()
-            .filter(|_| !captured(&tab.results))
-            .map(|(start, sql)| (0, *start, sql.as_str(), &tab.query))
-            .collect(),
+    let live = |state: &QueryState, grid: &Entity<TableState<ResultGrid>>| {
+        let grid = grid.read(cx).delegate();
+        matches!(state, QueryState::Running { .. })
+            || (grid.captured().is_none() && grid.result().stopped != Some(db::Stopped::Cancelled))
     };
+    let mut ran = Vec::new();
+    if let Some(queue) = &tab.queue {
+        for (index, item) in queue.done.iter().enumerate() {
+            if live(&item.state, &item.grid) {
+                ran.push((index, item.start, item.sql.as_str(), &item.state));
+            }
+        }
+    }
+    if tab
+        .queue
+        .as_ref()
+        .is_none_or(|q| q.awaiting && !q.at_once())
+        && let Some((start, sql)) = &tab.ran_from
+        && live(&tab.query, &tab.results)
+    {
+        let index = tab.queue.as_ref().map_or(0, |q| q.done.len());
+        ran.push((index, *start, sql.as_str(), &tab.query));
+    }
     if ran.is_empty() {
         return Vec::new();
     }
@@ -929,6 +994,7 @@ fn marks_in(buffer: &str, tab: u64, ran: Vec<(usize, usize, &str, &QueryState)>)
     ran.into_iter()
         .filter_map(|(result, start, sql, state)| {
             let (label, error) = match state {
+                QueryState::Running { .. } => ("Running…".to_string(), None),
                 QueryState::Complete {
                     elapsed,
                     rows,
@@ -967,14 +1033,43 @@ fn marks_in(buffer: &str, tab: u64, ran: Vec<(usize, usize, &str, &QueryState)>)
             let end = start + sql.len();
             let at = end + buffer[end..].find('\n').unwrap_or(buffer.len() - end);
             Some(RunMark {
+                span: start..end,
                 at,
                 label: label.into(),
-                ok: matches!(state, QueryState::Complete { .. }),
+                status: match state {
+                    QueryState::Running { .. } => RunStatus::Running,
+                    QueryState::Complete { .. } => RunStatus::Success,
+                    _ => RunStatus::Failure,
+                },
                 error,
                 shows: (tab, result),
             })
         })
         .collect()
+}
+
+type EditorBounds = gpui::Bounds<gpui::Pixels>;
+
+/// The first fully visible line of this statement and, when visible, its
+/// normal inline anchor. Use the end of each *line*, including any comments,
+/// so a floating mark never paints over SQL. Layout includes overscan rows.
+pub(crate) fn mark_anchors(
+    state: &EditorState,
+    mark: &RunMark,
+    clip: EditorBounds,
+) -> Option<(EditorBounds, Option<EditorBounds>)> {
+    let text = state.text();
+    let visible = state.visible_row_range()?;
+    let start = text.offset_to_point(mark.span.start).row.max(visible.start);
+    let last = text.offset_to_point(mark.at).row;
+    let bounds = |offset| {
+        let bounds = state.range_to_bounds(&(offset..offset))?;
+        (bounds.top() >= clip.top() && bounds.bottom() <= clip.bottom()).then_some(bounds)
+    };
+    let end = visible.contains(&last).then(|| bounds(mark.at)).flatten();
+    let first =
+        (start..visible.end.min(last + 1)).find_map(|row| bounds(text.line_end_offset(row)))?;
+    Some((first, end))
 }
 
 /// Paints `marks` over the editor, past the end of their lines, and a line
@@ -1010,12 +1105,12 @@ fn run_marks_overlay(
             let ends: Vec<_> = marks
                 .iter()
                 .filter_map(|mark| {
-                    let end = state.range_to_bounds(&(mark.at..mark.at))?;
+                    let anchors = mark_anchors(state, mark, clip)?;
                     let error = mark
                         .error
                         .as_ref()
                         .and_then(|error| state.range_to_bounds(error));
-                    Some((mark, end, error))
+                    Some((mark, anchors, error))
                 })
                 .collect();
             let semicolons: Vec<_> = implied
@@ -1046,11 +1141,8 @@ fn run_marks_overlay(
                         cx,
                     );
                 }
-                for (mark, end, error) in ends {
-                    let color = Hsla::from(match mark.ok {
-                        true => t.success,
-                        false => t.danger,
-                    });
+                for (mark, (first, end), error) in ends {
+                    let color = mark.status.color(t);
                     if let Some(under) = error {
                         // An error at a space or at the end points at no
                         // character, and still gets a character's width.
@@ -1064,24 +1156,82 @@ fn run_marks_overlay(
                             color,
                         ));
                     }
-                    let run = gpui::TextRun {
-                        len: mark.label.len(),
-                        font: gpui::font(family.clone()),
-                        color: color.opacity(0.8),
-                        background_color: None,
-                        underline: None,
-                        strikethrough: None,
+                    let shape = |text: SharedString| {
+                        let run = gpui::TextRun {
+                            len: text.len(),
+                            font: gpui::font(family.clone()),
+                            color,
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        };
+                        window.text_system().shape_line(text, size, &[run], None)
                     };
-                    let line =
-                        window
-                            .text_system()
-                            .shape_line(mark.label.clone(), size, &[run], None);
-                    let origin = gpui::point(end.right() + px(font_size * 1.5), end.top());
-                    let label = gpui::Bounds::new(origin, gpui::size(line.width, end.size.height));
-                    shown.push((label.intersect(&clip), mark.shows));
+                    let mut line = shape(mark.label.clone());
+                    let gap = px(font_size * 1.5);
+                    let fits = |at: EditorBounds, width: gpui::Pixels| {
+                        at.right() >= clip.left()
+                            && at.right() + gap + width + px(10.) <= clip.right()
+                    };
+                    let inline = end.filter(|end| fits(*end, line.width));
+                    let at = inline.unwrap_or(first);
+                    let mut origin = gpui::point(at.right() + gap, at.top());
+                    if inline.is_none() {
+                        let short = match mark.status {
+                            RunStatus::Success => "✓ Executed",
+                            RunStatus::Failure => "✗ Failed",
+                            RunStatus::Running => "Running…",
+                        };
+                        let badge = match mark.status {
+                            RunStatus::Success => {
+                                format!("✓ Executed{}", mark.label.trim_start_matches('✓'))
+                            }
+                            _ => short.to_string(),
+                        };
+                        line = shape(badge.into());
+                        if !fits(at, line.width) {
+                            line = shape(short.into());
+                        }
+                        if !fits(at, line.width) {
+                            // The SQL reaches the right edge. Use the margin
+                            // rather than hiding the last token under a badge.
+                            line = shape(
+                                match mark.status {
+                                    RunStatus::Success => "✓",
+                                    RunStatus::Failure => "✗",
+                                    RunStatus::Running => "…",
+                                }
+                                .into(),
+                            );
+                            origin.x = clip.left() + px(5.);
+                        } else {
+                            window.paint_quad(gpui::fill(
+                                gpui::Bounds::new(
+                                    gpui::point(at.right() + px(1.), at.center().y),
+                                    gpui::size(gap - px(5.), px(1.)),
+                                ),
+                                color.opacity(0.65),
+                            ));
+                        }
+                    }
+                    let mut label =
+                        gpui::Bounds::new(origin, gpui::size(line.width, at.size.height));
+                    if inline.is_none() {
+                        label.origin.x -= px(4.);
+                        label.size.width += px(8.);
+                        window.paint_quad(
+                            gpui::fill(label, color.opacity(0.12))
+                                .corner_radii(px(4.))
+                                .border_widths(px(1.))
+                                .border_color(color.opacity(0.45)),
+                        );
+                    }
+                    if mark.status != RunStatus::Running {
+                        shown.push((label.intersect(&clip), mark.shows));
+                    }
                     _ = line.paint(
                         origin,
-                        end.size.height,
+                        at.size.height,
                         gpui::TextAlign::Left,
                         None,
                         window,
@@ -6651,16 +6801,18 @@ mod tests {
             marks,
             [
                 RunMark {
+                    span: 0..union.len(),
                     at: buffer.find(" -- both").unwrap() + " -- both".len(),
                     label: "\u{2713} 12.0ms \u{b7} 3 rows".into(),
-                    ok: true,
+                    status: RunStatus::Success,
                     error: None,
                     shows: (7, 0),
                 },
                 RunMark {
+                    span: last..buffer.len(),
                     at: buffer.len(),
                     label: "\u{2717} column \"oc\" does not exist".into(),
-                    ok: false,
+                    status: RunStatus::Failure,
                     error: Some(last + "SELECT ".len()..last + "SELECT oc".len()),
                     shows: (7, 1),
                 },

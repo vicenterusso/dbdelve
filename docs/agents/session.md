@@ -713,8 +713,10 @@ The shape a change to the main pane has to fit (`session.rs`, with the
   statement is still useful for completion and formatting.
   A selection that touches multiple statements expands to their boundaries,
   even inside a transaction. Only an expanded selection needs a frame. The
-  editor has no cursor event, so `frame_run_span` observes it and rebuilds
-  the ranges only when the text changes.
+  editor has no cursor event, so `RunFrame` observes text and selection.
+  `QueryTab::run_ranges` rebuilds the ranges only when the text changes.
+  Once sent, even an exact selection gets a frame. Only an exact match
+  between the current target and a live run gets its status color.
 - **A blank line ends a statement only between two that each read whole.**
   A statement the grammar could not read whole, like two the user left the
   `;` out between, is cut at a blank line where the text since the last cut
@@ -1187,8 +1189,10 @@ The shape a change to the main pane has to fit (`session.rs`, with the
   and never typed into the buffer (an inline completion would be, Tab taking
   it into the user's SQL). A mark goes once the buffer no longer holds its
   statement where it ran, and is never drawn over a snapshot, which knows
-  neither the time nor that it ran now. The gutter would be the place for
-  it, but the editor (gpui-base) has no way to draw there.
+  neither the time nor that it ran now. When the inline mark would be
+  clipped, `mark_anchors` follows the first fully visible line of that
+  statement. A short badge or a symbol in the margin keeps the SQL readable.
+  A running mark has no result to open yet.
 - **A query tab is untitled or bound to a `.sql` file** (`QueryTab::file`,
   a `FileBinding`: the path, the text as last read or written, whether
   the file began with a byte order mark, and its `sql_file::Stamp`, the

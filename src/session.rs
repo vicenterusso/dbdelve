@@ -10,6 +10,7 @@
 //! changed but their visibility.
 
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, HashMap, HashSet},
     ops::Range,
     path::{Path, PathBuf},
@@ -20,11 +21,11 @@ use std::{
     },
 };
 
-use gpui::{App, AppContext, Context, Entity, Hsla, SharedString, Window};
+use gpui::{App, AppContext, Context, Entity, SharedString, Window};
 use gpui_component::{
     input::{
         CompletionProvider, EditorState, InputEvent, InputState, RangeDecoration,
-        RangeDecorationStyle, Rope,
+        RangeDecorationCollection, Rope,
     },
     resizable::ResizableState,
     table::TableState,
@@ -53,7 +54,7 @@ use crate::{
     sql::{self, Destructive, Mode, SortKey, Verdict},
     sql_file, store,
     structure_grid::StructureGrid,
-    theme::{ConnectionColor, theme},
+    theme::ConnectionColor,
     ui::row_readout,
     workspace::{DdlText, SchemaExportDialog},
 };
@@ -3813,42 +3814,42 @@ pub(crate) fn run_span(buffer: &sql::RunBuffer, selection: Range<usize>) -> Opti
         .filter(|range| *range != selection)
 }
 
-/// Keep `editor`'s frame on [`run_span`] as the cursor moves and the text
-/// changes. Observed rather than subscribed: the editor has no event for a
-/// cursor move, only its notify. The buffer is parsed again only when the
-/// text differs from the one parsed last, so moving the cursor costs a rope
-/// comparison and no parse.
-fn frame_run_span(editor: &Entity<EditorState>, engine: Engine, cx: &mut Context<Workspace>) {
-    let mark = editor.update(cx, |editor, cx| {
-        editor.create_range_decorations_collection(Vec::new(), cx)
-    });
-    let mut parsed: Option<(Rope, sql::RunBuffer)> = None;
-    let mut framed: Option<(Range<usize>, Hsla)> = None;
-    cx.observe(editor, move |_, editor, cx| {
-        let (text, selection) = {
-            let editor = editor.read(cx);
-            (editor.text().clone(), editor.selected_range())
-        };
-        if parsed.as_ref().is_none_or(|(seen, _)| *seen != text) {
-            let buffer = sql::RunBuffer::new(engine, &text.to_string());
-            parsed = Some((text, buffer));
+/// The ranges and implied terminators belong to the text. Neither a cursor
+/// move nor an animation frame needs to parse it again.
+struct EditorRanges {
+    text: Rope,
+    runs: sql::RunBuffer,
+    ends: Vec<usize>,
+}
+
+struct RunFrame {
+    collection: RangeDecorationCollection,
+    painted: RefCell<Vec<RangeDecoration>>,
+    ranges: RefCell<Option<EditorRanges>>,
+}
+
+impl RunFrame {
+    fn new(editor: &Entity<EditorState>, cx: &mut Context<Workspace>) -> Self {
+        // The editor has no cursor event. Ignore notifications caused by
+        // painting the decorations themselves, scrolling or blinking.
+        let mut last = None;
+        cx.observe(editor, move |_, editor, cx| {
+            let state = editor.read(cx);
+            let now = (state.text().clone(), state.selected_range());
+            if last.as_ref() != Some(&now) {
+                last = Some(now);
+                cx.notify();
+            }
+        })
+        .detach();
+        Self {
+            collection: editor.update(cx, |editor, cx| {
+                editor.create_range_decorations_collection(Vec::new(), cx)
+            }),
+            painted: RefCell::default(),
+            ranges: RefCell::default(),
         }
-        let color = Hsla::from(theme(cx).accent).opacity(0.7);
-        let span = parsed
-            .as_ref()
-            .and_then(|(_, buffer)| run_span(buffer, selection))
-            .map(|range| (range, color));
-        if span != framed {
-            let decorations = span.iter().map(|(range, color)| {
-                RangeDecoration::new(range.clone())
-                    .with_style(RangeDecorationStyle::Frame)
-                    .with_color(*color)
-            });
-            mark.set(decorations.collect(), cx);
-            framed = span;
-        }
-    })
-    .detach();
+    }
 }
 
 /// Whether a tab holding `text` has changes its file does not. Compared
@@ -3963,9 +3964,9 @@ pub(crate) struct QueryTab {
     /// position in the buffer. `None` when the buffer did not supply it, as
     /// for a grid edit's or a sort's.
     pub(crate) ran_from: Option<(usize, String)>,
-    /// [`sql::implied_ends`] for the text it was last read off, so a frame
-    /// that paints the same text again does not parse it again.
-    implied: std::cell::RefCell<Option<(gpui_component::input::Rope, Vec<usize>)>>,
+    frame: RunFrame,
+    /// The last response, for a single pulse. Reopening a tab never restarts it.
+    pub(crate) landed: Option<(usize, std::time::Instant)>,
     /// Whether this tab's snapshot has been looked for yet. Set on the first
     /// attempt whether or not one was found, so a tab reached a second time
     /// cannot read the disk again and put stale rows over live ones.
@@ -4719,7 +4720,7 @@ impl QueryTab {
             }
         })
         .detach();
-        frame_run_span(&editor, engine, cx);
+        let frame = RunFrame::new(&editor, cx);
         Self {
             id,
             editor,
@@ -4731,7 +4732,8 @@ impl QueryTab {
             last_query: None,
             sent_from: None,
             ran_from: None,
-            implied: Default::default(),
+            frame,
+            landed: None,
             hydrated: false,
             plan: None,
             // A restored queue is rebuilt in `hydrate_tab`, which has the
@@ -4756,17 +4758,40 @@ impl QueryTab {
         }
     }
 
-    /// Where the buffer's statements end on a `;` nobody typed
-    /// ([`sql::implied_ends`]), read again only when the text has changed.
-    pub(crate) fn implied_ends(&self, engine: Engine, cx: &App) -> Vec<usize> {
-        let text = self.editor.read(cx).text().clone();
-        let mut implied = self.implied.borrow_mut();
-        if let Some((_, ends)) = implied.as_ref().filter(|(read, _)| *read == text) {
-            return ends.clone();
+    pub(crate) fn run_ranges(
+        &self,
+        engine: Engine,
+        cx: &App,
+    ) -> (Option<Range<usize>>, Vec<usize>) {
+        let editor = self.editor.read(cx);
+        let mut ranges = self.frame.ranges.borrow_mut();
+        if ranges
+            .as_ref()
+            .is_some_and(|cached| cached.text != *editor.text())
+        {
+            *ranges = None;
         }
-        let ends = sql::implied_ends(engine, &text.to_string());
-        *implied = Some((text, ends.clone()));
-        ends
+        let cached = ranges.get_or_insert_with(|| {
+            let text = editor.text().clone();
+            let sql = text.to_string();
+            EditorRanges {
+                text,
+                runs: sql::RunBuffer::new(engine, &sql),
+                ends: sql::implied_ends(engine, &sql),
+            }
+        });
+        (
+            run_span(&cached.runs, editor.selected_range()),
+            cached.ends.clone(),
+        )
+    }
+
+    pub(crate) fn paint_frame(&self, decorations: Vec<RangeDecoration>, cx: &mut App) {
+        let mut painted = self.frame.painted.borrow_mut();
+        if *painted != decorations {
+            self.frame.collection.set(decorations.clone(), cx);
+            *painted = decorations;
+        }
     }
 
     /// Whether [`Self::dirty`] moved, read again off the editor.
