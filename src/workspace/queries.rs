@@ -440,9 +440,12 @@ impl Workspace {
             (editor.value().to_string(), editor.selected_range())
         };
         let runs = sql::RunBuffer::new(engine, &text);
-        let Some(target) = runs.target(selection.clone()) else {
-            // A gap has no Run target. Keep the last result and any edits.
-            return;
+        let target = match runs.target(selection.clone()) {
+            Some(target) => target,
+            // An empty editor still needs the usual refusal after the edit
+            // guard. A gap between statements leaves the last result alone.
+            None if text.trim().is_empty() => selection.clone(),
+            None => return,
         };
         self.clear_notice();
         // Before the tab is touched: a Run over edits nobody applied replaces

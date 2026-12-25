@@ -688,6 +688,7 @@ The shape a change to the main pane has to fit (`session.rs`, with the
   on its own. A nested subquery or CTE body can run on its own. A `UNION`
   stays together. The caret just after a semicolon still ends that statement.
   A gap or comment between statements runs nothing and leaves the result alone.
+  An empty or whitespace-only buffer still reveals the refusal in the results pane.
   Keep this choice separate from `Buffer::statement_at`, whose nearest
   statement is still useful for completion and formatting.
   A selection that touches multiple statements expands to their boundaries,
