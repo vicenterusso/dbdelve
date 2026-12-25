@@ -195,7 +195,9 @@ jobs:
           sed '/^active = /d; /^\[\[profiles\]\]/,$d' "$RUNNER_TEMP/sales.toml" > "$XDG_DATA_HOME/dbdelve-dev/profiles.toml"
           export PATH="$(pg_config --bindir):$PATH"
           export PGHOST="$XDG_RUNTIME_DIR" PGDATABASE=postgres PGUSER="$(id -un)" PGSSLMODE=disable
-          initdb -D "$RUNNER_TEMP/cluster" --auth-local=peer --auth-host=reject
+          # No desktop keyring is available to a headless runner.
+          export PGPASSWORD="$(openssl rand -hex 24)"
+          initdb -D "$RUNNER_TEMP/cluster" --auth-local=scram-sha-256 --auth-host=reject --pwfile=<(printf '%s\n' "$PGPASSWORD")
           pg_ctl -D "$RUNNER_TEMP/cluster" -l "$RUNNER_TEMP/pg.log" -o "-c listen_addresses='' -k $PGHOST" -w start
           psql -v ON_ERROR_STOP=1 -f "$RUNNER_TEMP/sales.sql"
           start_app
