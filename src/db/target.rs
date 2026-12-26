@@ -482,6 +482,16 @@ impl Target {
         self.abilities().exact_row_estimates
     }
 
+    /// Only built-in drivers that return grids for all three forms of
+    /// RETURNING. The count alone cannot identify the rows after a write.
+    pub fn returns_written_rows(self) -> bool {
+        self.driver == Driver::BuiltIn
+            && matches!(
+                self.engine,
+                Engine::Postgres | Engine::Sqlite | Engine::DuckDb
+            )
+    }
+
     /// The warehouse may commit after its client has stopped waiting. A
     /// SELECT containing an unfamiliar function can require Read-write, so
     /// the connection mode alone cannot identify a write.

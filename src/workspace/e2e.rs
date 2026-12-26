@@ -52306,6 +52306,79 @@ fn a_click_on_a_statements_mark_shows_that_statements_result(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn return_rows_edits_first_and_run_shows_only_the_rows_the_update_changed(cx: &mut TestAppContext) {
+    store::tests::with_home(|| {
+        let (workspace, cx) = launch_on_sqlite_holding(cx, BIRDS);
+        cx.executor().allow_parking();
+        let sql = "UPDATE birds SET name = 'tit' WHERE name = 'wren'";
+        let selector = query_tab(&workspace, cx, |tab, _, _| {
+            format!("return-rows-{}", tab.id).leak()
+        });
+        let selector: &'static str = selector;
+        cx.simulate_input(sql);
+        settle(cx);
+        click_selector(cx, selector);
+        assert_eq!(buffer(&workspace, cx), format!("{sql}\nRETURNING *"));
+        query_tab(&workspace, cx, |tab, _, _| {
+            assert!(matches!(tab.query, QueryState::Idle));
+        });
+        click_selector(cx, selector);
+        assert_eq!(buffer(&workspace, cx), sql);
+        click_selector(cx, selector);
+        assert!(editor_has_keyboard(&workspace, cx));
+        cx.simulate_keystrokes("secondary-enter");
+        settle(cx);
+        query_tab(&workspace, cx, |tab, _, cx| {
+            let grid = tab.results.read(cx).delegate();
+            let returned = grid.returned_rows.as_ref().unwrap();
+            assert_eq!(returned.label, "Updated rows");
+            assert_eq!(returned.assigned, [1]);
+            let result = grid.result();
+            assert!(result.edit.is_none());
+            assert_eq!(result.rows.len(), 1);
+            assert_eq!(result.rows[0].get(0), Some("1"));
+            assert_eq!(result.rows[0].get(1), Some("tit"));
+        });
+        assert!(cx.debug_bounds("returned-rows").is_some());
+        quit(workspace, cx);
+    });
+}
+
+#[gpui::test]
+fn a_long_run_has_a_clickable_mark_before_its_last_line_is_visible(cx: &mut TestAppContext) {
+    store::tests::with_home(|| {
+        let (workspace, cx) = launch_on_sqlite_holding(cx, BIRDS);
+        cx.executor().allow_parking();
+        let sql = format!(
+            "SELECT\n{}name FROM birds",
+            "    -- another line\n".repeat(120)
+        );
+        run_in_front(&workspace, cx, &sql);
+        cx.dispatch_action(crate::actions::ToggleResults);
+        settle(cx);
+        let (first, cursor) = query_tab(&workspace, cx, |tab, _, cx| {
+            assert!(tab.results_hidden);
+            let marks = crate::views::run_marks(tab, cx);
+            let editor = tab.editor.read(cx);
+            let (first, end) = crate::views::mark_anchors(editor, &marks[0], editor.input_bounds())
+                .expect("the first line is on screen");
+            assert!(end.is_none());
+            (first, editor.cursor())
+        });
+        cx.simulate_click(
+            gpui::point(first.right() + gpui::px(40.), first.center().y),
+            gpui::Modifiers::default(),
+        );
+        settle(cx);
+        query_tab(&workspace, cx, |tab, _, cx| {
+            assert!(!tab.results_hidden);
+            assert_eq!(tab.editor.read(cx).cursor(), cursor);
+        });
+        quit(workspace, cx);
+    });
+}
+
+#[gpui::test]
 fn a_run_leaves_its_time_after_the_statement_until_the_statement_is_edited(
     cx: &mut TestAppContext,
 ) {
@@ -52320,26 +52393,33 @@ fn a_run_leaves_its_time_after_the_statement_until_the_statement_is_edited(
         };
         let ran = marks(cx);
         assert_eq!(ran.len(), 1, "{ran:?}");
-        assert!(ran[0].ok && ran[0].label.starts_with('\u{2713}'), "{ran:?}");
+        assert!(
+            ran[0].status == crate::views::RunStatus::Success
+                && ran[0].label.starts_with('\u{2713}'),
+            "{ran:?}"
+        );
         assert_eq!(ran[0].at, "select name from birds".len());
 
-        cx.update(|window, cx| {
-            let editor = workspace
-                .read(cx)
-                .profile()
-                .and_then(|profile| profile.session.active_query_tab())
-                .unwrap()
-                .editor
-                .clone();
-            editor.update(cx, |input, cx| {
-                input.set_value("select id from birds", window, cx)
+        for edited in [
+            "select name from birds WHERE id = 1",
+            "select id from birds",
+        ] {
+            cx.update(|window, cx| {
+                let editor = workspace
+                    .read(cx)
+                    .profile()
+                    .and_then(|profile| profile.session.active_query_tab())
+                    .unwrap()
+                    .editor
+                    .clone();
+                editor.update(cx, |input, cx| input.set_value(edited, window, cx));
             });
-        });
-        settle(cx);
-        assert!(
-            marks(cx).is_empty(),
-            "an edited statement is not the one that ran"
-        );
+            settle(cx);
+            assert!(
+                marks(cx).is_empty(),
+                "{edited} is not the statement that ran"
+            );
+        }
         quit(workspace, cx);
     });
 }

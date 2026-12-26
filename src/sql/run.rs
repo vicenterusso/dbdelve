@@ -180,6 +180,16 @@ impl RunBuffer {
         Some(range.start..end)
     }
 
+    /// A selected prefix of an UPDATE can parse as a whole statement
+    /// while leaving its WHERE outside the selection. Never splice there.
+    pub(crate) fn whole_statement(&self, selection: Range<usize>) -> Option<Range<usize>> {
+        let target = self.target(selection)?;
+        let [statement] = self.touched(&target) else {
+            return None;
+        };
+        (target.start <= statement.start && statement.end <= target.end).then(|| statement.clone())
+    }
+
     fn touched(&self, selection: &Range<usize>) -> &[Range<usize>] {
         let start = self
             .statements

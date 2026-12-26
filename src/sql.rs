@@ -5222,6 +5222,150 @@ fn analyse_as_analyze(dialect: &dyn Dialect, sql: &str) -> Option<String> {
         .then(|| format!("{}ANALYZE{}", &sql[..range.start], &sql[range.end..]))
 }
 
+/// The editor changes only this byte range, as one undoable edit. A
+/// projection the user wrote is theirs to change, even on a second click.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ReturningEdit {
+    pub(crate) range: Range<usize>,
+    pub(crate) replacement: &'static str,
+}
+
+fn outer_write(statement: &mut Statement) -> Option<&mut Statement> {
+    match statement {
+        Statement::Query(query) => match query.body.as_mut() {
+            SetExpr::Insert(inner) | SetExpr::Update(inner) | SetExpr::Delete(inner) => Some(inner),
+            _ => None,
+        },
+        _ => Some(statement),
+    }
+}
+
+fn write_projection(
+    statement: &mut Statement,
+) -> Option<&mut Option<Vec<sqlparser::ast::SelectItem>>> {
+    match outer_write(statement)? {
+        Statement::Insert(insert) => Some(&mut insert.returning),
+        Statement::Update(update) => Some(&mut update.returning),
+        Statement::Delete(delete) => Some(&mut delete.returning),
+        _ => None,
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct ReturnedRows {
+    pub(crate) label: &'static str,
+    /// A SET target need not have changed value. Only mark fields we can
+    /// trace directly, never an expression aliased to a target's name.
+    pub(crate) assigned: Vec<usize>,
+}
+
+pub(crate) fn returned_rows(
+    engine: Engine,
+    sql: &str,
+    columns: &[crate::db::Column],
+) -> Option<ReturnedRows> {
+    use sqlparser::ast::{AssignmentTarget, SelectItem};
+
+    let mut parsed = SqlParser::parse_sql(dialect(engine)?.as_ref(), sql).ok()?;
+    let [statement] = parsed.as_mut_slice() else {
+        return None;
+    };
+    let projection = write_projection(statement)?.as_deref()?;
+    let all =
+        matches!(projection, [SelectItem::Wildcard(options)] if *options == Default::default());
+    let mut assigned = Vec::new();
+    let label = match outer_write(statement)? {
+        Statement::Insert(_) => "Inserted rows",
+        Statement::Delete(_) => "Deleted rows",
+        Statement::Update(update) => {
+            if all {
+                let postgres = engine.spec().sql.parser_dialect == ParserDialect::PostgreSql;
+                for assignment in &update.assignments {
+                    let names = match &assignment.target {
+                        AssignmentTarget::ColumnName(name) => std::slice::from_ref(name),
+                        AssignmentTarget::Tuple(names) => names.as_slice(),
+                    };
+                    for name in names {
+                        let Some(ident) = name.0.last().and_then(ObjectNamePart::as_ident) else {
+                            continue;
+                        };
+                        let name = if postgres && ident.quote_style.is_none() {
+                            ident.value.to_ascii_lowercase()
+                        } else {
+                            ident.value.clone()
+                        };
+                        if let Some(index) = columns.iter().position(|column| {
+                            if postgres {
+                                column.name == name
+                            } else {
+                                column.name.eq_ignore_ascii_case(&name)
+                            }
+                        }) {
+                            assigned.push(index);
+                        }
+                    }
+                }
+            }
+            "Updated rows"
+        }
+        _ => return None,
+    };
+    Some(ReturnedRows { label, assigned })
+}
+
+/// Place the clause before any trailing comments and terminator. Parse
+/// both forms and require identical statements apart from the projection.
+/// No SQL is rendered from the tree or changed on the way to the server.
+pub(crate) fn returning_edit(engine: Engine, sql: &str) -> Option<ReturningEdit> {
+    const CLAUSE: &str = "\nRETURNING *";
+    // This also runs as the user types. Skip the dialect parse for reads.
+    let first = sql
+        .trim_start()
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .next()?;
+    if !["INSERT", "UPDATE", "DELETE", "WITH"]
+        .iter()
+        .any(|verb| first.eq_ignore_ascii_case(verb))
+    {
+        return None;
+    }
+    let dialect = dialect(engine)?;
+    let tokens = located_tokens(dialect.as_ref(), sql)?;
+    let ranges = between_semicolons(&tokens);
+    let [range] = ranges.as_slice() else {
+        return None;
+    };
+    let mut parsed = SqlParser::parse_sql(dialect.as_ref(), sql).ok()?;
+    let [statement] = parsed.as_mut_slice() else {
+        return None;
+    };
+    let projection = write_projection(statement)?;
+    let remove = projection.take().is_some();
+    let end = range.end;
+    let edit = if remove {
+        // Even a valid projection containing comments or custom fields must
+        // survive. Only the exact suffix the button writes can toggle off.
+        let start = sql.get(..end)?.strip_suffix(CLAUSE)?.len();
+        ReturningEdit {
+            range: start..end,
+            replacement: "",
+        }
+    } else {
+        ReturningEdit {
+            range: end..end,
+            replacement: CLAUSE,
+        }
+    };
+    let mut after = sql.to_string();
+    after.replace_range(edit.range.clone(), edit.replacement);
+    let mut checked = SqlParser::parse_sql(dialect.as_ref(), &after).ok()?;
+    let [changed] = checked.as_mut_slice() else {
+        return None;
+    };
+    let projection = write_projection(changed)?;
+    (projection.take().is_some() != remove && changed == statement).then_some(edit)
+}
+
 /// Whether `sql` can run again just to reload the rows it produced. A grid is
 /// reloaded by re-running the statement behind it, and one that writes --
 /// `INSERT … RETURNING` traces to its table like any select -- would write
@@ -11994,6 +12138,77 @@ mod tests {
                 "{sql}"
             );
         }
+    }
+
+    #[test]
+    fn returning_edits_only_the_outer_projection_before_the_terminator() {
+        for engine in [Engine::Postgres, Engine::Sqlite, Engine::DuckDb] {
+            assert!(crate::db::Target::built_in(engine).returns_written_rows());
+            for (statement, label) in [
+                (
+                    "UPDATE orders SET status = 'Paid' WHERE status = 'Pending'",
+                    "Updated rows",
+                ),
+                (
+                    "insert into t (v) values ('café; -- RETURNING *')",
+                    "Inserted rows",
+                ),
+                ("delete from t where id = 1", "Deleted rows"),
+            ] {
+                let original = format!("{statement} /* keep */; -- note");
+                let mut sql = original.clone();
+                let edit = returning_edit(engine, &sql).expect("a single write");
+                sql.replace_range(edit.range, edit.replacement);
+                assert_eq!(sql, format!("{statement}\nRETURNING * /* keep */; -- note"));
+                assert_eq!(returned_rows(engine, &sql, &[]).unwrap().label, label);
+                assert!(!rerunnable(engine, &sql));
+                let remove = returning_edit(engine, &sql).expect("toggle off");
+                sql.replace_range(remove.range, remove.replacement);
+                assert_eq!(sql, original);
+            }
+        }
+    }
+
+    #[test]
+    fn only_highlight_direct_assignments_in_returned_rows() {
+        let columns = ["id", "status", "Status"].map(|name| crate::db::Column {
+            name: name.into(),
+            data_type: None,
+        });
+        let assigned = |sql| {
+            returned_rows(Engine::Postgres, sql, &columns)
+                .unwrap()
+                .assigned
+        };
+        assert_eq!(
+            assigned("UPDATE orders SET STATUS = 'Paid' RETURNING *"),
+            [1]
+        );
+        assert_eq!(
+            assigned(r#"UPDATE orders SET "Status" = 'Paid' RETURNING *"#),
+            [2]
+        );
+        assert!(assigned("UPDATE orders SET status = 'Paid' RETURNING id AS status").is_empty());
+    }
+
+    #[test]
+    fn returning_leaves_custom_fields_fragments_and_multiple_statements_alone() {
+        let engine = Engine::Postgres;
+        for sql in [
+            "SELECT 'RETURNING *'",
+            "UPDATE t SET v = ",
+            "DELETE FROM t WHERE id = 1 RETURNING id",
+            "UPDATE t SET v = 1 RETURNING /* keep */ *",
+            "INSERT INTO t VALUES (5); DELETE FROM t",
+        ] {
+            assert_eq!(returning_edit(engine, sql), None, "{sql}");
+        }
+        let sql = "UPDATE t SET v = 1 WHERE id = 2; SELECT 1";
+        let runs = RunBuffer::new(engine, sql);
+        assert_eq!(runs.whole_statement(0.."UPDATE t SET v = 1".len()), None);
+        assert_eq!(runs.whole_statement(0..sql.len()), None);
+        assert_eq!(runs.whole_statement(0..0), Some(0..sql.find(';').unwrap()));
+        assert!(!crate::db::Target::built_in(Engine::MySql).returns_written_rows());
     }
 
     /// The single most likely bug in the feature: this parses as `Statement::Query`,

@@ -466,6 +466,10 @@ curves, and hover states are instant. These things move:
   never runs spins forever.
 - **The map** (`map_view.rs`) animates nothing: a frame is drawn when a gesture or
   an arriving tile notifies it.
+- **A query frame pulses once** when the response lands. `paint_run_frame`
+  reads the tab's completion time so scrolling and switching tabs cannot
+  replay it. After 690 ms, or immediately with reduced motion, the frame
+  and its light fill stay static.
 - **The row panel's "copied" check** fades in once over 150ms. It does not
   repeat, so it is not the redraw hazard in `AGENTS.md`.
 - **The welcome surface's entrance** (`workspace/welcome.rs`), approved for

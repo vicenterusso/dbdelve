@@ -437,6 +437,35 @@ impl Workspace {
         }
     }
 
+    /// Only edit the visible SQL. Run will read it back through the normal
+    /// parameter, mode and confirmation path if the user chooses to send it.
+    pub(crate) fn toggle_returning(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.import_covers() {
+            return;
+        }
+        let Some(profile) = self.profile() else {
+            return;
+        };
+        let Some(tab) = profile.session.active_query_tab() else {
+            return;
+        };
+        if profile.session.running(Tab::Query(tab.id)) {
+            return;
+        }
+        let Some(edit) = tab.returning_edit(profile.config.target(), cx) else {
+            return;
+        };
+        tab.editor.clone().update(cx, |editor, cx| {
+            let selection = editor.selected_range();
+            let after = selection.end.saturating_sub(edit.range.len()) + edit.replacement.len();
+            replace_range(editor, edit.range, edit.replacement, window, cx);
+            if !selection.is_empty() {
+                editor.set_selected_range(selection.start..after, cx);
+            }
+            editor.focus(window, cx);
+        });
+    }
+
     pub(crate) fn run_query(&mut self, _: &RunQuery, window: &mut Window, cx: &mut Context<Self>) {
         // Taken first, so values meant for this run never reach a later one.
         let parameters = self.parameters_given.take();
@@ -2635,8 +2664,7 @@ impl Workspace {
                 .profile_mut()
                 .and_then(|profile| profile.session.query_tab_mut(query))
         {
-            let ran = statement.as_ref().or(explained.as_ref());
-            tab.ran_from = tab.sent_from.take().filter(|(_, sent)| Some(sent) == ran);
+            tab.mark_sent(statement.as_deref().or(explained.as_deref()), cx);
         }
         // Recorded on the way out rather than on the way back: the history is
         // what the user ran, and a statement that failed is exactly the one
@@ -3176,6 +3204,7 @@ impl Workspace {
                     {
                         profile.session.draft_out.retain(|out| *out != tab);
                     }
+                    let cancel_landed;
                     let (succeeded, produced_grid, plan, rest, notice, landed) = {
                         let Some(profile) = workspace.issued_to(&id, generation) else {
                             // An edit a reconnect dropped the landing of may
@@ -3432,7 +3461,7 @@ impl Workspace {
                         let ran = statement.as_deref().unwrap_or_default();
                         // Read before the cost is appended to the message,
                         // which is what the engine's cancel is told by.
-                        let cancel_landed = cancelled
+                        cancel_landed = cancelled
                             && matches!(&result, Err(error) if db::is_cancel(target, error));
                         let result = match result {
                             Err(error)
@@ -3673,12 +3702,21 @@ impl Workspace {
                                 // table like any select, but applying an edit
                                 // re-runs the statement behind the grid to
                                 // reload it -- which would repeat the write.
+                                let mut returned_rows = None;
                                 if typed.is_some()
                                     || statement.as_deref().is_some_and(|statement| {
                                         !sql::rerunnable(engine, statement)
                                     })
                                 {
                                     result.edit = None;
+                                    if result.has_grid() && target.returns_written_rows() {
+                                        returned_rows = sql::returned_rows(engine, ran, &result.columns);
+                                        if returned_rows.is_some() {
+                                            result.read_only_reason = Some(
+                                                "Editing this result would repeat the write.".into(),
+                                            );
+                                        }
+                                    }
                                 }
                                 // A typed `EXPLAIN`'s rows land as any result's
                                 // do, for copying and export, and are drawn as
@@ -3722,6 +3760,7 @@ impl Workspace {
                                         .with_client_sort(client_keys.as_deref())
                                         .with_layout(&carried_names, &carried_widths)
                                         .with_column_view(&column_view);
+                                    table.delegate_mut().returned_rows = returned_rows;
                                     table.delegate_mut().set_row_washes(row_washes);
                                     table.delegate_mut().set_row_deletes(deletes);
                                     // Streamed rows are the finished result's
@@ -3858,6 +3897,20 @@ impl Workspace {
                         }
                     };
 
+                    if let Tab::Query(query) = tab
+                        && let Some(query) = workspace.issued_to(&id, generation)
+                            .and_then(|profile| profile.session.query_tab_mut(query))
+                        && let Some(start) = lane.as_ref().map(|lane| lane.start)
+                            .or_else(|| query.ran_from.as_ref().map(|(start, _)| *start))
+                    {
+                        // A cancelled run can restore its predecessor's grid.
+                        // Its success does not belong to the cancelled SQL.
+                        if cancel_landed && query.queue.is_none() {
+                            query.ran_from = None;
+                        } else {
+                            query.landed = Some((start, std::time::Instant::now()));
+                        }
+                    }
                     if let Some(landed) = landed {
                         unrecorded = None;
                         let _ = store::append_history(&id, &landed);

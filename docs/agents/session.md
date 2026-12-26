@@ -713,8 +713,10 @@ The shape a change to the main pane has to fit (`session.rs`, with the
   statement is still useful for completion and formatting.
   A selection that touches multiple statements expands to their boundaries,
   even inside a transaction. Only an expanded selection needs a frame. The
-  editor has no cursor event, so `frame_run_span` observes it and rebuilds
-  the ranges only when the text changes.
+  editor has no cursor event, so `RunFrame` observes text and selection.
+  `QueryTab::run_ranges` rebuilds the ranges only when the text changes.
+  Once sent, even an exact selection gets a frame. Only an exact match
+  between the current target and a live run gets its status color.
 - **A blank line ends a statement only between two that each read whole.**
   A statement the grammar could not read whole, like two the user left the
   `;` out between, is cut at a blank line where the text since the last cut
@@ -1176,6 +1178,15 @@ The shape a change to the main pane has to fit (`session.rs`, with the
   band down the buffer's edge, red once only Roll back can end it. No clock
   of how long it has been open: that would redraw every second for as long as
   it stays open, the repeating-animation hazard in `AGENTS.md`.
+- **Return rows** toggles a visible `RETURNING *` on one complete
+  INSERT, UPDATE or DELETE in the query editor. PostgreSQL, SQLite and
+  DuckDB's built-in targets support it. `RunBuffer::whole_statement`
+  rejects partial selections and batches. `sql::returning_edit` checks
+  both parses and preserves comments and custom projections. Only a
+  separate Run sends the buffer. Keep the resulting grid read-only since
+  refreshing it by replaying its statement would repeat the write. For
+  UPDATE with a plain wildcard, tint the SET targets. Their old values
+  are unknown, so the tint cannot establish that a value changed.
 - **A statement that ran leaves its time after it** (`views::run_marks`): a
   ✓ with the time and the rows, or a ✗ with the error's first line, past
   the end of the line it ends on, one per statement of a queue. Where the
@@ -1187,8 +1198,10 @@ The shape a change to the main pane has to fit (`session.rs`, with the
   and never typed into the buffer (an inline completion would be, Tab taking
   it into the user's SQL). A mark goes once the buffer no longer holds its
   statement where it ran, and is never drawn over a snapshot, which knows
-  neither the time nor that it ran now. The gutter would be the place for
-  it, but the editor (gpui-base) has no way to draw there.
+  neither the time nor that it ran now. When the inline mark would be
+  clipped, `mark_anchors` follows the first fully visible line of that
+  statement. A short badge or a symbol in the margin keeps the SQL readable.
+  A running mark has no result to open yet.
 - **A query tab is untitled or bound to a `.sql` file** (`QueryTab::file`,
   a `FileBinding`: the path, the text as last read or written, whether
   the file began with a byte order mark, and its `sql_file::Stamp`, the
