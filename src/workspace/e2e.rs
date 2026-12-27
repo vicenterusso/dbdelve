@@ -30392,6 +30392,18 @@ fn the_breadcrumb_names_the_database_new_query_here_bound(cx: &mut TestAppContex
         });
         settle(cx);
         assert_eq!(crumb(&workspace, cx).as_deref(), Some("other"));
+
+        new_query_here(&workspace, cx, Some("other"), Some("main"));
+        assert_eq!(
+            front_binding(&workspace, cx).and_then(|binding| binding.schema),
+            Some("main".into()),
+            "the tab still runs in the schema clicked"
+        );
+        assert_eq!(
+            crumb(&workspace, cx).as_deref(),
+            Some("other"),
+            "a schema row reads as its database"
+        );
         assert_eq!(own_database(&workspace, cx), "e2e");
         quit(workspace, cx);
     });

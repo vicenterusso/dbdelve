@@ -5991,10 +5991,12 @@ impl Workspace {
     }
 
     /// The database the query tab in front runs in, as the titlebar names it:
-    /// a bound tab's own binding, schema and all, else the connection's.
+    /// a bound tab's own, else the connection's. A schema the tab is bound to is
+    /// left to its chip, so a tab opened on a schema row reads as one opened on
+    /// its database.
     pub(crate) fn breadcrumb_database(&self) -> Option<String> {
         match self.front_query_binding() {
-            Some(binding) => Some(binding.label()),
+            Some(binding) => Some(binding.database.clone()),
             None => self.profile()?.active_database(),
         }
     }
@@ -6037,7 +6039,7 @@ impl Workspace {
             );
         }
         // The active schema is the connection's own, in its own database: a
-        // bound tab never runs in it, and its label names any schema it has.
+        // bound tab never runs in it, and its chip names any schema it has.
         if profile.config.target().picks_schema() && self.front_query_binding().is_none() {
             let schema = profile.active_schema();
             steps.push(separator());
