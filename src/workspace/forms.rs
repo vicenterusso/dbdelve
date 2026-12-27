@@ -36,7 +36,7 @@ use crate::explorer::{
 use crate::icons::{queries_group_icon, saved_query_icon};
 use crate::palette::{Crumb, K8sPicker};
 use crate::scroller::{SmoothScrollable, smooth_scoped};
-use crate::session::{Depth, PendingDelete};
+use crate::session::{Binding, Depth, PendingDelete};
 use crate::sidebar::{NodeAction, NodeKind, SelectedNode, SelectionAction, node_actions};
 use crate::sql::{Destructive, Stop};
 use crate::ui::{
@@ -5990,9 +5990,24 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The database the connection is on and, where the engine has one, the
-    /// active schema, each a step after the connection that opens its picker,
-    /// and the way to read what they hold again.
+    /// The database the query tab in front runs in, as the titlebar names it:
+    /// a bound tab's own binding, schema and all, else the connection's.
+    pub(crate) fn breadcrumb_database(&self) -> Option<String> {
+        match self.front_query_binding() {
+            Some(binding) => Some(binding.label()),
+            None => self.profile()?.active_database(),
+        }
+    }
+
+    /// The binding of the query tab in front, where it has one.
+    pub(crate) fn front_query_binding(&self) -> Option<&Binding> {
+        self.profile()?.session.active_query_tab()?.binding.as_ref()
+    }
+
+    /// The database the connection, or the bound query tab in front, is on
+    /// and, where the engine has one, the active schema, each a step after the
+    /// connection that opens its picker, and the way to read what they hold
+    /// again.
     pub(crate) fn render_breadcrumb(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let t = *theme(cx);
         let Some(profile) = self.profile() else {
@@ -6011,8 +6026,8 @@ impl Workspace {
         let separator = || crumb_separator(t);
         let mut steps = Vec::new();
         if profile.config.target().switches_database() {
-            let database = profile
-                .active_database()
+            let database = self
+                .breadcrumb_database()
                 .unwrap_or_else(|| "Database".into());
             steps.push(separator());
             steps.push(
@@ -6021,7 +6036,9 @@ impl Workspace {
                     .into_any_element(),
             );
         }
-        if profile.config.target().picks_schema() {
+        // The active schema is the connection's own, in its own database: a
+        // bound tab never runs in it, and its label names any schema it has.
+        if profile.config.target().picks_schema() && self.front_query_binding().is_none() {
             let schema = profile.active_schema();
             steps.push(separator());
             steps.push(

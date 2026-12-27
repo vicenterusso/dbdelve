@@ -181,7 +181,13 @@ impl CrumbPicker {
                 ));
                 items
             }
-            Crumb::Database => database_items(profile),
+            Crumb::Database => {
+                let current = match w.front_query_binding() {
+                    Some(binding) => Some(binding.database.as_str()),
+                    None => profile.databases.current.as_deref(),
+                };
+                database_items(profile, current)
+            }
             Crumb::Schema => schema_items(profile, SchemaPick::Activate),
         };
         if query.is_empty() {
@@ -203,7 +209,22 @@ impl CrumbPicker {
     ) {
         if w.crumb_picker.take().is_some_and(|p| p.current(w)) {
             w.refocus_front();
-            w.run_command(command, window, cx);
+            // The crumb names a bound tab's database, and a binding never
+            // moves: a pick there opens a tab on the database picked, rather
+            // than moving the connection behind a label that would not change.
+            let bound = w
+                .front_query_binding()
+                .map(|binding| binding.database.clone());
+            match (command, bound) {
+                (Command::SetDatabase(name), Some(bound)) => {
+                    if name != bound
+                        && let Some(profile) = w.profile().map(|profile| profile.id.clone())
+                    {
+                        w.new_query_here(&profile, Some(name), None, window, cx);
+                    }
+                }
+                (command, _) => w.run_command(command, window, cx),
+            }
         }
         cx.notify();
     }

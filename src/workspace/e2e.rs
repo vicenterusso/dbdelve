@@ -30347,6 +30347,56 @@ fn a_query_tab_opened_on_an_attached_database_runs_there_and_moves_nothing_else(
     });
 }
 
+/// The titlebar names the database the tab in front runs in, and a pick there
+/// from a bound tab opens a tab on that database and moves neither the bound
+/// tab nor the connection.
+#[gpui::test]
+fn the_breadcrumb_names_the_database_new_query_here_bound(cx: &mut TestAppContext) {
+    store::tests::with_home(|| {
+        let (workspace, cx) = duckdb_with_other_attached(cx);
+        let crumb = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |workspace, _| workspace.breadcrumb_database())
+        };
+        let front = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |workspace, _| {
+                workspace.profile().unwrap().session.active
+            })
+        };
+        let own = front(&workspace, cx);
+        assert_eq!(crumb(&workspace, cx).as_deref(), Some("e2e"));
+        assert!(cx.debug_bounds("schema-switcher").is_some());
+
+        new_query_here(&workspace, cx, Some("other"), None);
+        let bound = front(&workspace, cx);
+        assert_eq!(crumb(&workspace, cx).as_deref(), Some("other"));
+        assert!(
+            cx.debug_bounds("schema-switcher").is_none(),
+            "the connection's schema is not the bound tab's"
+        );
+
+        click_selector(cx, "database-switcher");
+        click_selector(cx, "crumb-choice-other");
+        assert_eq!(front(&workspace, cx), bound, "already there");
+
+        click_selector(cx, "database-switcher");
+        click_selector(cx, "crumb-choice-e2e");
+        let picked = front(&workspace, cx);
+        assert!(picked != bound && picked != own, "a tab of its own");
+        assert_eq!(front_binding(&workspace, cx), None);
+        assert_eq!(crumb(&workspace, cx).as_deref(), Some("e2e"));
+
+        cx.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.activate_tab(bound, window, cx)
+            });
+        });
+        settle(cx);
+        assert_eq!(crumb(&workspace, cx).as_deref(), Some("other"));
+        assert_eq!(own_database(&workspace, cx), "e2e");
+        quit(workspace, cx);
+    });
+}
+
 #[gpui::test]
 fn new_query_here_on_a_connection_row_opens_an_ordinary_tab(cx: &mut TestAppContext) {
     use crate::session::Binding;
