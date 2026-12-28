@@ -268,7 +268,13 @@ The shape a change to the main pane has to fit (`session.rs`, with the
   within its own project. An empty project opens New Connection there.
   Refresh uses Select Database's list or reloads the catalog without
   clearing the filter. An empty database list loads on open because the
-  simple sidebar does not request it.
+  simple sidebar does not request it. With a bound query tab in front the
+  steps name where that tab runs (`Workspace::breadcrumb_database`,
+  `breadcrumb_schema`): its binding's schema, or the one its session opened
+  in where it binds none, a placeholder until that session is open. Opening
+  one from the tree's menu, or the schema picker, opens the session and reads
+  the catalog the picker lists (`Workspace::read_front_binding`). A pick on
+  either step opens a query tab there, since a binding never moves.
   A form opened from search keeps the search through the background
   credential read for a duplicate. Cancelling reconciles the catalog
   before restoring the list, since it can finish loading behind the form.

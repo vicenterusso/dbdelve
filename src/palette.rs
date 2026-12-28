@@ -1378,7 +1378,9 @@ impl Palette {
             (Mode::NameProject(_) | Mode::NameTab(_), _) => Vec::new(),
             (Mode::Search(_), Some(profile)) => search_items(workspace, profile, cx),
             (Mode::Font(slot), _) => font_items(slot, cx),
-            (Mode::Database, Some(profile)) => database_items(profile),
+            (Mode::Database, Some(profile)) => {
+                database_items(profile, profile.databases.current.as_deref())
+            }
             (Mode::Schema(pick), Some(profile)) => schema_items(profile, pick),
             (Mode::Columns, Some(profile)) => column_items(profile, cx),
             (Mode::RowLimit, Some(profile)) => row_limit_items(&profile.session),
@@ -3809,14 +3811,15 @@ pub(crate) use crumb::{Crumb, CrumbPicker};
 /// The server's databases in the order it listed them, its own after the
 /// user's, the one this connection is in marked the way the theme list marks
 /// its theme.
-fn database_items(profile: &Profile) -> Vec<Item> {
+/// The databases the server listed, `current` marked.
+fn database_items(profile: &Profile, current: Option<&str>) -> Vec<Item> {
     let databases = &profile.databases;
     let engine = profile.config.engine();
     databases
         .names
         .iter()
         .map(|name| {
-            let hint = if databases.current.as_ref() == Some(name) {
+            let hint = if current == Some(name.as_str()) {
                 "current"
             } else if engine.is_system_database(name) {
                 "system"

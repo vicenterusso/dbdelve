@@ -5,6 +5,8 @@ use super::*;
 use gpui::{UniformListScrollHandle, uniform_list};
 use gpui_component::{Sizable, button::Button, input::Input, popover::Popover};
 
+use crate::workspace::catalog_in;
+
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Crumb {
     Project,
@@ -82,6 +84,9 @@ impl Crumb {
                     if fetch {
                         self.refresh(w, window, cx);
                     }
+                    if self == Self::Schema {
+                        w.read_front_binding(false, cx);
+                    }
                 } else if w.crumb_picker.as_ref().is_some_and(|p| p.kind == self) {
                     w.crumb_picker = None;
                 }
@@ -95,7 +100,15 @@ impl Crumb {
     fn refresh(self, w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
         match self {
             Self::Database => w.request_databases(false, window, cx),
-            Self::Schema => w.refresh_schema(cx),
+            Self::Schema => {
+                let bound = w
+                    .front_query_binding()
+                    .map(|binding| binding.database.clone());
+                match w.elsewhere(bound) {
+                    Some(_) => w.read_front_binding(true, cx),
+                    None => w.refresh_schema(cx),
+                }
+            }
             Self::Connection | Self::Project => {}
         }
     }
@@ -181,8 +194,30 @@ impl CrumbPicker {
                 ));
                 items
             }
-            Crumb::Database => database_items(profile),
-            Crumb::Schema => schema_items(profile, SchemaPick::Activate),
+            Crumb::Database => {
+                let current = match w.front_query_binding() {
+                    Some(binding) => Some(binding.database.as_str()),
+                    None => profile.databases.current.as_deref(),
+                };
+                database_items(profile, current)
+            }
+            Crumb::Schema => match w.front_query_binding() {
+                Some(binding) => {
+                    let Some(catalog) = catalog_in(profile, Some(&binding.database)) else {
+                        return vec![];
+                    };
+                    schema_items_from(
+                        catalog
+                            .by_name()
+                            .into_iter()
+                            .map(|(_, schema)| &schema.name),
+                        w.breadcrumb_schema().as_deref(),
+                        None,
+                        SchemaPick::Activate,
+                    )
+                }
+                None => schema_items(profile, SchemaPick::Activate),
+            },
         };
         if query.is_empty() {
             return items;
@@ -203,7 +238,34 @@ impl CrumbPicker {
     ) {
         if w.crumb_picker.take().is_some_and(|p| p.current(w)) {
             w.refocus_front();
-            w.run_command(command, window, cx);
+            // The crumbs name where a bound tab runs, and a binding never
+            // moves: a pick there opens a tab on what was picked, rather than
+            // moving the connection behind a label that would not change.
+            let bound = w
+                .front_query_binding()
+                .map(|binding| binding.database.clone());
+            let (database, schema) = match (command, bound) {
+                (Command::SetDatabase(name), Some(bound)) if name != bound => (name, None),
+                (Command::SetSchema(name), Some(bound))
+                    if w.breadcrumb_schema().as_ref() != Some(&name) =>
+                {
+                    (bound, Some(name))
+                }
+                // Already there.
+                (Command::SetDatabase(_) | Command::SetSchema(_), Some(_)) => {
+                    cx.notify();
+                    return;
+                }
+                (command, _) => {
+                    w.run_command(command, window, cx);
+                    cx.notify();
+                    return;
+                }
+            };
+            if let Some(profile) = w.profile().map(|profile| profile.id.clone()) {
+                w.new_query_here(&profile, Some(database), schema, window, cx);
+                w.read_front_binding(false, cx);
+            }
         }
         cx.notify();
     }
@@ -295,7 +357,13 @@ impl CrumbPicker {
                     (Crumb::Connection | Crumb::Project, _) => "No matches",
                     (_, Some(profile)) if profile.connection().is_none() => "Connection not open",
                     (Crumb::Schema, Some(profile))
-                        if matches!(profile.catalog, CatalogState::Loading) =>
+                        if matches!(
+                            profile.catalog_state_of(
+                                w.elsewhere(w.front_query_binding().map(|b| b.database.clone()))
+                                    .as_deref()
+                            ),
+                            CatalogState::Loading
+                        ) =>
                     {
                         "Loading schemas…"
                     }

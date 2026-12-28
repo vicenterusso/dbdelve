@@ -778,6 +778,28 @@ impl Workspace {
         self.open_query_tab(binding, window, cx);
     }
 
+    /// Read the catalog of the database the bound tab in front runs in, which
+    /// the titlebar names its schema from and lists the others by; `again`
+    /// where it was read already. Nothing for the connection's own database,
+    /// whose catalog is the connection's, for one the filter hides, which is
+    /// never read, or where there is no schema to pick.
+    pub(crate) fn read_front_binding(&mut self, again: bool, cx: &mut Context<Self>) {
+        let Some(database) = self.elsewhere(self.front_query_binding().map(|b| b.database.clone()))
+        else {
+            return;
+        };
+        let Some(profile) = self.profile().filter(|profile| {
+            profile.config.target().picks_schema() && profile.shown().shows_database(&database)
+        }) else {
+            return;
+        };
+        let id = profile.id.clone();
+        match again {
+            true => self.reload_database(&id, database, cx),
+            false => self.open_database(&id, database, cx),
+        }
+    }
+
     /// A connection row was opened: connect it if it has not been asked to.
     /// Anything else lands here too (a reveal opens every ancestor of its
     /// row, a second expand repeats the first), and does nothing.

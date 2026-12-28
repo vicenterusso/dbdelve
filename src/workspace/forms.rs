@@ -36,7 +36,7 @@ use crate::explorer::{
 use crate::icons::{queries_group_icon, saved_query_icon};
 use crate::palette::{Crumb, K8sPicker};
 use crate::scroller::{SmoothScrollable, smooth_scoped};
-use crate::session::{Depth, PendingDelete};
+use crate::session::{Binding, BoundSession, Depth, PendingDelete};
 use crate::sidebar::{NodeAction, NodeKind, SelectedNode, SelectionAction, node_actions};
 use crate::sql::{Destructive, Stop};
 use crate::ui::{
@@ -5990,9 +5990,40 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The database the connection is on and, where the engine has one, the
-    /// active schema, each a step after the connection that opens its picker,
-    /// and the way to read what they hold again.
+    /// The database the query tab in front runs in, as the titlebar names it:
+    /// a bound tab's own, else the connection's.
+    pub(crate) fn breadcrumb_database(&self) -> Option<String> {
+        match self.front_query_binding() {
+            Some(binding) => Some(binding.database.clone()),
+            None => self.profile()?.active_database(),
+        }
+    }
+
+    /// The schema beside it: the one a bound tab is bound to, or the one its
+    /// session opened in where it binds none, else the connection's active one.
+    /// `None` for a bound tab whose session has not opened to say.
+    pub(crate) fn breadcrumb_schema(&self) -> Option<String> {
+        let profile = self.profile()?;
+        let Some(binding) = self.front_query_binding() else {
+            return profile.active_schema().map(str::to_string);
+        };
+        binding.schema.clone().or_else(|| {
+            let BoundSession::Open(session) = profile.bound.get(&binding.database)? else {
+                return None;
+            };
+            session.connection.current_schema().map(str::to_string)
+        })
+    }
+
+    /// The binding of the query tab in front, where it has one.
+    pub(crate) fn front_query_binding(&self) -> Option<&Binding> {
+        self.profile()?.session.active_query_tab()?.binding.as_ref()
+    }
+
+    /// The database the connection, or the bound query tab in front, is on
+    /// and, where the engine has one, the active schema, each a step after the
+    /// connection that opens its picker, and the way to read what they hold
+    /// again.
     pub(crate) fn render_breadcrumb(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let t = *theme(cx);
         let Some(profile) = self.profile() else {
@@ -6011,8 +6042,8 @@ impl Workspace {
         let separator = || crumb_separator(t);
         let mut steps = Vec::new();
         if profile.config.target().switches_database() {
-            let database = profile
-                .active_database()
+            let database = self
+                .breadcrumb_database()
                 .unwrap_or_else(|| "Database".into());
             steps.push(separator());
             steps.push(
@@ -6022,13 +6053,14 @@ impl Workspace {
             );
         }
         if profile.config.target().picks_schema() {
-            let schema = profile.active_schema();
+            let schema = self.breadcrumb_schema();
+            let unknown = schema.is_none();
             steps.push(separator());
             steps.push(
                 segment(
                     "schema-switcher",
-                    schema.unwrap_or("Schema").to_string(),
-                    schema.is_none(),
+                    schema.unwrap_or_else(|| "Schema".into()),
+                    unknown,
                 )
                 .map(|button| Crumb::Schema.picker(button, self, cx))
                 .into_any_element(),
