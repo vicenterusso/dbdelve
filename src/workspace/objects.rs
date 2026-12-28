@@ -962,6 +962,7 @@ impl Workspace {
                         let target = self.target();
                         let (database, schema) = new_query_binding(node, target);
                         self.new_query_here(&node.profile, database, schema, window, cx);
+                        self.read_front_binding(false, cx);
                     }
                     // Simple mode has one active schema for every tab, so it
                     // moves before the tab opens, and a move that is refused
@@ -1151,7 +1152,7 @@ impl Workspace {
     /// `database` as an object's own database says it: `None` for the
     /// profile's own, which is the profile's connection and not a session of
     /// its own, where asking it for itself by name would open a second one.
-    pub(super) fn elsewhere(&self, database: Option<String>) -> Option<String> {
+    pub(crate) fn elsewhere(&self, database: Option<String>) -> Option<String> {
         let own = self.profile()?.active_database();
         database.filter(|database| own.as_ref() != Some(database))
     }

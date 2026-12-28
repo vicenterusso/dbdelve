@@ -64,6 +64,7 @@ pub(crate) use diagrams::{SideRead, drawn_in_diagrams};
 pub(crate) use exports::{CsvOptionsDialog, SchemaExportDialog};
 pub(crate) use import_dialog::PreviewGrid;
 pub(crate) use launch::{Opener, paths_from_args, paths_from_urls};
+pub(crate) use objects::catalog_in;
 #[cfg(test)]
 pub(crate) use profiles::restored;
 pub(crate) use profiles::unavailable_reason;

@@ -30347,9 +30347,9 @@ fn a_query_tab_opened_on_an_attached_database_runs_there_and_moves_nothing_else(
     });
 }
 
-/// The titlebar names the database the tab in front runs in, and a pick there
-/// from a bound tab opens a tab on that database and moves neither the bound
-/// tab nor the connection.
+/// The titlebar names the database and schema the tab in front runs in, and a
+/// pick there from a bound tab opens a tab on what was picked and moves neither
+/// the bound tab nor the connection.
 #[gpui::test]
 fn the_breadcrumb_names_the_database_new_query_here_bound(cx: &mut TestAppContext) {
     store::tests::with_home(|| {
@@ -30362,17 +30362,34 @@ fn the_breadcrumb_names_the_database_new_query_here_bound(cx: &mut TestAppContex
                 workspace.profile().unwrap().session.active
             })
         };
+        let schema = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |workspace, _| workspace.breadcrumb_schema())
+        };
+        for statement in [
+            "CREATE TABLE other.main.t (id INTEGER)",
+            "CREATE SCHEMA other.extra",
+            "CREATE TABLE other.extra.x (id INTEGER)",
+        ] {
+            run_in_front(&workspace, cx, statement);
+        }
         let own = front(&workspace, cx);
         assert_eq!(crumb(&workspace, cx).as_deref(), Some("e2e"));
-        assert!(cx.debug_bounds("schema-switcher").is_some());
+        assert_eq!(schema(&workspace, cx).as_deref(), Some("main"));
 
         new_query_here(&workspace, cx, Some("other"), None);
         let bound = front(&workspace, cx);
         assert_eq!(crumb(&workspace, cx).as_deref(), Some("other"));
+        assert_eq!(schema(&workspace, cx), None, "no session has said yet");
+
+        // Opening the picker opens the session, which says.
+        click_selector(cx, "schema-switcher");
         assert!(
-            cx.debug_bounds("schema-switcher").is_none(),
-            "the connection's schema is not the bound tab's"
+            cx.debug_bounds("crumb-choice-extra").is_some(),
+            "the schemas are the bound database's"
         );
+        assert_eq!(schema(&workspace, cx).as_deref(), Some("main"));
+        click_selector(cx, "crumb-choice-main");
+        assert_eq!(front(&workspace, cx), bound, "already there");
 
         click_selector(cx, "database-switcher");
         click_selector(cx, "crumb-choice-other");
@@ -30393,17 +30410,17 @@ fn the_breadcrumb_names_the_database_new_query_here_bound(cx: &mut TestAppContex
         settle(cx);
         assert_eq!(crumb(&workspace, cx).as_deref(), Some("other"));
 
-        new_query_here(&workspace, cx, Some("other"), Some("main"));
+        click_selector(cx, "schema-switcher");
+        click_selector(cx, "crumb-choice-extra");
+        assert!(front(&workspace, cx) != bound, "a tab of its own");
         assert_eq!(
             front_binding(&workspace, cx).and_then(|binding| binding.schema),
-            Some("main".into()),
-            "the tab still runs in the schema clicked"
+            Some("extra".into())
         );
-        assert_eq!(
-            crumb(&workspace, cx).as_deref(),
-            Some("other"),
-            "a schema row reads as its database"
-        );
+        assert_eq!(crumb(&workspace, cx).as_deref(), Some("other"));
+        assert_eq!(schema(&workspace, cx).as_deref(), Some("extra"));
+        run_in_front(&workspace, cx, "SELECT current_schema()");
+        assert_eq!(answer(&workspace, cx).as_deref(), Some("extra"));
         assert_eq!(own_database(&workspace, cx), "e2e");
         quit(workspace, cx);
     });

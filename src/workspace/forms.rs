@@ -36,7 +36,7 @@ use crate::explorer::{
 use crate::icons::{queries_group_icon, saved_query_icon};
 use crate::palette::{Crumb, K8sPicker};
 use crate::scroller::{SmoothScrollable, smooth_scoped};
-use crate::session::{Binding, Depth, PendingDelete};
+use crate::session::{Binding, BoundSession, Depth, PendingDelete};
 use crate::sidebar::{NodeAction, NodeKind, SelectedNode, SelectionAction, node_actions};
 use crate::sql::{Destructive, Stop};
 use crate::ui::{
@@ -5991,14 +5991,28 @@ impl Workspace {
     }
 
     /// The database the query tab in front runs in, as the titlebar names it:
-    /// a bound tab's own, else the connection's. A schema the tab is bound to is
-    /// left to its chip, so a tab opened on a schema row reads as one opened on
-    /// its database.
+    /// a bound tab's own, else the connection's.
     pub(crate) fn breadcrumb_database(&self) -> Option<String> {
         match self.front_query_binding() {
             Some(binding) => Some(binding.database.clone()),
             None => self.profile()?.active_database(),
         }
+    }
+
+    /// The schema beside it: the one a bound tab is bound to, or the one its
+    /// session opened in where it binds none, else the connection's active one.
+    /// `None` for a bound tab whose session has not opened to say.
+    pub(crate) fn breadcrumb_schema(&self) -> Option<String> {
+        let profile = self.profile()?;
+        let Some(binding) = self.front_query_binding() else {
+            return profile.active_schema().map(str::to_string);
+        };
+        binding.schema.clone().or_else(|| {
+            let BoundSession::Open(session) = profile.bound.get(&binding.database)? else {
+                return None;
+            };
+            session.connection.current_schema().map(str::to_string)
+        })
     }
 
     /// The binding of the query tab in front, where it has one.
@@ -6038,16 +6052,15 @@ impl Workspace {
                     .into_any_element(),
             );
         }
-        // The active schema is the connection's own, in its own database: a
-        // bound tab never runs in it, and its chip names any schema it has.
-        if profile.config.target().picks_schema() && self.front_query_binding().is_none() {
-            let schema = profile.active_schema();
+        if profile.config.target().picks_schema() {
+            let schema = self.breadcrumb_schema();
+            let unknown = schema.is_none();
             steps.push(separator());
             steps.push(
                 segment(
                     "schema-switcher",
-                    schema.unwrap_or("Schema").to_string(),
-                    schema.is_none(),
+                    schema.unwrap_or_else(|| "Schema".into()),
+                    unknown,
                 )
                 .map(|button| Crumb::Schema.picker(button, self, cx))
                 .into_any_element(),
